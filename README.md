@@ -1,0 +1,75 @@
+# Deployer — OpenCode Deployer Tools
+
+[![CI](https://github.com/MinatoAka/deployer/actions/workflows/ci.yml/badge.svg)](https://github.com/MinatoAka/deployer/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/github/license/MinatoAka/deployer)](LICENSE)
+[![Version](https://img.shields.io/badge/dynamic/json?label=version&prefix=v&query=%24.version&url=https%3A%2F%2Fraw.githubusercontent.com%2FMinatoAka%2Fdeployer%2Fmain%2Fpackage.json)](package.json)
+[![OpenCode Plugin](https://img.shields.io/badge/OpenCode-plugin%20server-blueviolet)](https://opencode.ai/docs/build/plugins)
+[![Node.js](https://img.shields.io/badge/dynamic/json?label=node&color=brightgreen&query=%24.engines.node&url=https%3A%2F%2Fraw.githubusercontent.com%2FMinatoAka%2Fdeployer%2Fmain%2Fpackage.json)](package.json)
+![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Termux-lightgrey)
+[![Support via Saweria](https://img.shields.io/badge/Support-Saweria-orange)](https://saweria.co/AKaAturDompet)
+
+Plugin server OpenCode (V2) untuk tahap terakhir dari "build berhasil"
+menjadi "rilis benar-benar keluar": cek kesiapan rilis, bump versi
+konsisten, paket artefak + SHA256, GitHub release (draft dulu, digate
+config), smoke test URL ter-deploy, dan rencana rollback. Pasangannya di
+sisi produksi artefak adalah plugin **builder**
+(`github.com/MinatoAka/builder`).
+
+## Fitur
+
+| Tool | Fungsi singkat |
+|---|---|
+| `deployer_check_release` | Preflight tanpa mengubah apa pun: git repo, pohon kerja bersih, branch, konsistensi versi antar-manifest, tag belum dipakai, remote, artefak, gh. |
+| `deployer_version` | Bump patch/minor/major atau versi eksplisit, diterapkan seragam ke `package.json`, `package-lock.json`, `pyproject.toml`, `Cargo.toml`. |
+| `deployer_package` | Zip direktori output web (`dist/` dst.) ke `release/<nama>-v<versi>.zip` + SHA256, jumlah file, ukuran. |
+| `deployer_github_release` | Buat GitHub release via `gh` — **digate `allowPublish`**, draft secara default, `dryRun` untuk rencana saja. |
+| `deployer_smoke` | Verifikasi URL yang sudah ter-deploy: status HTTP, content-type, CSP, judul halaman, waktu muat. |
+| `deployer_rollback` | Rencana rollback ke tag sebelumnya — langkah konkret, tidak pernah dieksekusi diam-diam. |
+
+Desain gate-nya disengaja dua lapis: plugin ini **default on** untuk
+tool baca/lokal (versi, paket, cek, smoke), tetapi aksi publish keluar
+(`github_release`) hanya jalan bila config-mu menyatakan
+`"allowPublish": true` — dan tetap berbentuk draft kecuali kamu meminta
+`draft: false` secara eksplisit.
+
+## Struktur
+
+```
+deployer/
+├── .github/workflows/ci.yml   CI: test + typecheck
+├── docs/                      Dokumentasi lengkap (lihat bawah)
+├── src/
+│   ├── index.ts               Registrasi plugin, 6 tool deployer_*
+│   ├── release.ts             Git/versi/packaging ZIP+SHA256/gh release/smoke/rollback
+│   └── http.ts                Fetch dengan timeout bersama
+├── test/deployer.test.ts      13 test (pure logic + wiring + git fixture + server lokal)
+├── install.sh                 Installer curl | sh
+├── package.json
+└── README.md                  File ini
+```
+
+## Instalasi
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MinatoAka/deployer/main/install.sh | sh
+```
+
+Installer men-clone ke `~/.config/opencode/plugins/deployer` (otomatis
+ditemukan OpenCode, tanpa `npm install`), lalu verifikasi dengan
+`opencode plugin list` → harus ada baris `deployer`. Untuk membuka
+publish sungguhan, tambahkan opsi `allowPublish: true` pada entri
+plugin-nya di config (detail di
+[docs/panduan-penggunaan.md](docs/panduan-penggunaan.md)). Prasyarat
+`github_release`: GitHub CLI (`gh`) yang sudah login.
+
+## Dokumentasi
+
+Detail lengkap ada di folder [`docs/`](docs/) — README ini sengaja hanya
+ringkasan. Isinya:
+
+- [Panduan Penggunaan](docs/panduan-penggunaan.md) — detail tiap tool, contoh input/output, workflow rilis, konfigurasi & gate publish
+- [Arsitektur](docs/arsitektur.md) — peta modul, keputusan gate dua lapis, batasan
+- [Troubleshooting](docs/troubleshooting.md) — gejala umum dan perbaikan
+- [Hasil Test & Verifikasi](docs/hasil-test.md) — bukti test dan smoke test
+
+Lisensi: MIT ([LICENSE](LICENSE)).

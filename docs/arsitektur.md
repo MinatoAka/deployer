@@ -1,0 +1,91 @@
+# Arsitektur Plugin Deployer
+
+## Peta modul
+
+```
+src/
+  index.ts     Registrasi plugin V2, 6 tool deployer_*, gate allowPublish
+  release.ts   runCapture (spawn argv), git checks, versi, ZIP+SHA256,
+               gh release, smoke URL, rollback plan
+  http.ts      Fetch dengan timeout + AbortSignal bersama
+test/
+  deployer.test.ts  Pure logic + wiring + git fixture + server lokal
+```
+
+Plugin memakai API server V2 dari `@opencode/plugin`
+(`Plugin.define`, `ctx.tool.transform`, `ctx.location`). Root proyek
+diambil dari `ctx.location.project.canonical`, fallback
+`ctx.location.directory`, lalu `process.cwd()`. Tool didaftarkan di
+namespace `deployer` sehingga nama efektifnya `deployer_check_release`,
+`deployer_version`, dst. (di Code Mode: `tools.deployer.*`).
+
+## Gate publish dua lapis
+
+Keputusan keamanan utama plugin ini ada di `src/index.ts`:
+
+1. **Gate config** — `github_release` memeriksa
+   `options.allowPublish === true` sebelum apa pun, termasuk sebelum
+   jalur `dryRun`. Opsi berasal dari config file user, bukan argumen
+   tool, jadi model tidak bisa menyalakannya lewat panggilan tool.
+2. **Gate bentuk** — default `draft: true`. Publish publik menuntut
+   `draft: false` eksplisit pada panggilan itu.
+
+Tool lain sengaja tidak digate: semuanya baca-saja atau efek lokal yang
+reversible (bump versi = edit file proyek, package = tulis zip ke
+folder `release/`). `rollback` tidak mengeksekusi apa pun sama sekali.
+
+## Eksekusi perintah eksternal
+
+Semua perintah (`git`, `gh`) dijalankan sebagai argv langsung lewat
+`child_process.spawn` tanpa shell — tidak ada injeksi dari nilai
+argumen (tag, judul, notes, path artefak) ke shell. `runCapture`
+mengumpulkan output dengan `StringDecoder` (aman untuk karakter
+multi-byte yang terpotong antar-chunk), membatasi buffer, mendukung
+timeout dengan SIGTERM lalu SIGKILL, dan meneruskan `AbortSignal`
+dari pemanggilan tool. Artefak untuk `gh release create` divalidasi
+berada di dalam proyek (termasuk cek symlink pada leluhur terdekat
+yang ada) sebelum diserahkan ke `gh`.
+
+## Versi & packaging
+
+- Sumber versi dideteksi dari yang ada: `package.json`,
+  `package-lock.json` (versi root), `pyproject.toml` (`[project]`),
+  `Cargo.toml` (`[package]`). Bump menulis target yang sama ke semua
+  sumber yang ditemukan dan melaporkan `previous` per file.
+  Pembandingan versi adalah core numerik `x.y.z` (suffix pra-rilis
+  hanya diterima pada input `to`, dan target harus lebih tinggi).
+- Packaging menulis ZIP sendiri (tanpa dependensi): CRC32 per file,
+  deflate via `node:zlib`, header lokal + central directory + EOCD
+  klasik (tanpa Zip64 — artefak >4GB ditolak oleh batas total isi
+  512 MiB sebelum itu tercapai). SHA256 dihitung dari byte zip final.
+
+## Keputusan desain
+
+- **Terpisah dari builder.** Builder berhenti di "artefak terbukti
+  bisa dibuat"; deployer mulai dari "artefak itu dikirim dan
+  terbukti live". Keduanya diikat konvensi path yang sama
+  (`dist/`, `build/**/*.apk`, folder `release/`), bukan kode bersama —
+  yang dibagi hanya filosofinya: tool kecil deterministik,
+  `{ok, ...}`, dry-run/draft untuk aksi eksternal.
+- **Default on, publish off.** Berbeda dengan writer (default off
+  total), deployer sengaja default on agar alur rilis yang sering
+  dipakai saat coding tidak butuh langkah aktivasi — proteksinya
+  dipasang tepat di aksi yang irreversibel.
+- **Tanpa dependensi runtime** selain `@opencode/plugin`. `git` dan
+  `gh` adalah prasyarat eksternal yang dicek keberadaannya,
+  bukan library yang ditanam.
+
+## Batasan yang disadari
+
+- `check_release` adalah heuristik preflight (status git, konsistensi
+  versi tekstual, keberadaan artefak) — bukan pengganti CI/test suite
+  proyek. Lolos darinya tidak menjamin rilis benar.
+- Deteksi versi mengasumsikan satu versi per file utama
+  (package.json pertama, seksi `[project]`/`[package]` pertama).
+  Workspace monorepo dengan banyak paket perlu penanganan manual.
+- ZIP packaging tidak mendukung Zip64 dan membatasi total isi
+  512 MiB / 5000 file.
+- `smoke` mengukur dari mesin yang menjalankan OpenCode — bukan
+  pengukuran jaringan pengguna akhir.
+- Rollback hanya rencana: langkah deploy aktualnya tetap manual atau
+  lewat pipeline proyekmu di luar plugin ini.

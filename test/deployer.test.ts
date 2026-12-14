@@ -1,0 +1,230 @@
+import { describe, test } from "node:test"
+import assert from "node:assert/strict"
+import * as fs from "node:fs"
+import * as os from "node:os"
+import * as path from "node:path"
+import * as crypto from "node:crypto"
+import { execFileSync } from "node:child_process"
+import plugin, { resolveOptions } from "../src/index.ts"
+import { bumpVersion, detectVersionSources, packageDir, zipBuffer } from "../src/release.ts"
+
+function tempRoot(): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "deployer-test-"))
+}
+
+async function loadPlugin(root: string, options: Record<string, unknown> = {}) {
+  const defs = new Map<string, any>()
+  let namespace: any
+  const ctx: any = {
+    options,
+    location: { directory: root, project: { canonical: root } },
+    tool: {
+      transform: async (cb: any) => {
+        cb({
+          namespace: (n: any) => {
+            namespace = n
+          },
+          add: (tool: any) => {
+            const effective = namespace ? `${namespace.name}_${tool.name}` : tool.name
+            defs.set(effective, tool)
+          },
+        })
+        return { dispose: async () => {} }
+      },
+      hook: async () => ({ dispose: async () => {} }),
+    },
+  }
+  await (plugin as any).setup(ctx)
+  const call = async (name: string, input: any = {}) => {
+    const def = defs.get(name)
+    assert.ok(def, `tool ${name} terdaftar`)
+    const res = await def.execute(input, { signal: undefined })
+    return typeof res.content === "string" ? JSON.parse(res.content) : res.output
+  }
+  return { defs, call }
+}
+
+function gitFixture(): string {
+  const root = tempRoot()
+  const run = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "pipe" })
+  run("init", "-b", "main")
+  run("config", "user.email", "test@example.com")
+  run("config", "user.name", "Test")
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "fixture", version: "0.1.0" }, null, 2) + "\n")
+  run("add", "-A")
+  run("commit", "-m", "awal")
+  run("tag", "v0.1.0")
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "fixture", version: "0.2.0" }, null, 2) + "\n")
+  run("add", "-A")
+  run("commit", "-m", "rilis 0.2.0")
+  run("tag", "v0.2.0")
+  return root
+}
+
+describe("wiring + gate publish", () => {
+  test("enam tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
+    assert.equal(resolveOptions({}).enabled, true)
+    assert.equal(resolveOptions({}).allowPublish, false)
+    assert.equal(resolveOptions({ allowPublish: true }).allowPublish, true)
+    const { defs } = await loadPlugin(tempRoot())
+    assert.deepEqual(
+      [...defs.keys()].sort(),
+      [
+        "deployer_check_release",
+        "deployer_github_release",
+        "deployer_package",
+        "deployer_rollback",
+        "deployer_smoke",
+        "deployer_version",
+      ],
+    )
+  })
+
+  test("github_release tanpa allowPublish: ditolak sebelum menjalankan apa pun", async () => {
+    const { call } = await loadPlugin(tempRoot())
+    const out = await call("deployer_github_release", { tag: "v9.9.9" })
+    assert.equal(out.ok, false)
+    assert.match(out.error, /allowPublish/)
+  })
+
+  test("github_release dryRun dengan allowPublish: mengembalikan rencana, tidak mengeksekusi", async () => {
+    const { call } = await loadPlugin(tempRoot(), { allowPublish: true })
+    const out = await call("deployer_github_release", { tag: "0.3.0", dryRun: true, artifacts: ["release/x.zip"] })
+    assert.equal(out.ok, true)
+    assert.equal(out.dry_run, true)
+    assert.equal(out.tag, "v0.3.0")
+    assert.equal(out.draft, true)
+    assert.ok(out.plan.some((p: string) => p.includes("gh release create v0.3.0")))
+  })
+})
+
+describe("version bump", () => {
+  test("minor bump menyelaraskan package.json + lock + pyproject", () => {
+    const root = tempRoot()
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "x", version: "0.1.9" }, null, 2) + "\n")
+    fs.writeFileSync(
+      path.join(root, "package-lock.json"),
+      JSON.stringify({ name: "x", version: "0.1.9", lockfileVersion: 3, packages: { "": { name: "x", version: "0.1.9" } } }, null, 2) + "\n",
+    )
+    fs.writeFileSync(path.join(root, "pyproject.toml"), '[project]\nname = "x"\nversion = "0.1.9"\n')
+    const r = bumpVersion(root, { bump: "minor" })
+    assert.equal(r.ok, true)
+    if (r.ok) {
+      assert.equal(r.version, "0.2.0")
+      assert.deepEqual(r.files.sort(), ["package-lock.json", "package.json", "pyproject.toml"])
+      assert.equal(r.previous["package.json"], "0.1.9")
+    }
+    const after = detectVersionSources(root)
+    assert.ok(after.every((s) => s.version === "0.2.0"), JSON.stringify(after))
+  })
+
+  test("versi eksplisit harus lebih tinggi; patch default", () => {
+    const root = tempRoot()
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "x", version: "1.2.3" }))
+    assert.equal(bumpVersion(root, { to: "1.2.3" }).ok, false)
+    assert.equal(bumpVersion(root, { to: "1.2.3" }).ok, false)
+    const r = bumpVersion(root, {})
+    assert.equal(r.ok, true)
+    if (r.ok) assert.equal(r.version, "1.2.4")
+  })
+
+  test("tanpa sumber versi: gagal jujur", () => {
+    assert.equal(bumpVersion(tempRoot(), {}).ok, false)
+  })
+})
+
+describe("check_release + rollback (git fixture)", () => {
+  test("check_release pada repo fixture bersih", async () => {
+    const root = gitFixture()
+    const { call } = await loadPlugin(root)
+    const out = await call("deployer_check_release", {})
+    assert.equal(out.version, "0.2.0")
+    const tagCheck = out.checks.find((c: any) => c.name === "tag")
+    assert.equal(tagCheck.status, "fail") // v0.2.0 sudah ada sebagai tag
+    const clean = out.checks.find((c: any) => c.name === "clean_tree")
+    assert.equal(clean.status, "pass")
+  })
+
+  test("rollback plan: current v0.2.0 target v0.1.0, tidak mengeksekusi", async () => {
+    const root = gitFixture()
+    const { call } = await loadPlugin(root)
+    const out = await call("deployer_rollback", {})
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.equal(out.current_tag, "v0.2.0")
+    assert.equal(out.target_tag, "v0.1.0")
+    assert.equal(out.executed, false)
+    assert.ok(out.steps.some((s: string) => s.includes("git checkout v0.1.0")))
+  })
+
+  test("check_release di folder non-git: gagal jujur", async () => {
+    const { call } = await loadPlugin(tempRoot())
+    const out = await call("deployer_check_release", {})
+    assert.equal(out.ok, false)
+    assert.equal(out.checks[0].name, "git_repo")
+  })
+})
+
+describe("package", () => {
+  test("zip dist terdeteksi, SHA256 cocok dengan isi file, jumlah file benar", async () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "dist/assets"), { recursive: true })
+    fs.writeFileSync(path.join(root, "dist/index.html"), "<h1>halo</h1>")
+    fs.writeFileSync(path.join(root, "dist/assets/a.js"), "console.log(1)")
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "x", version: "1.2.3" }))
+    const { call } = await loadPlugin(root)
+    const out = await call("deployer_package", {})
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.equal(out.artifact, "release/dist-v1.2.3.zip")
+    assert.equal(out.files, 2)
+    const bytes = fs.readFileSync(path.join(root, out.artifact))
+    assert.equal(out.sha256, crypto.createHash("sha256").update(bytes).digest("hex"))
+    // ZIP valid minimal: signature lokal + EOCD ada
+    assert.equal(bytes.readUInt32LE(0), 0x04034b50)
+    assert.ok(bytes.includes(Buffer.from("PK\x05\x06")))
+  })
+
+  test("zipBuffer kosong menghasilkan ZIP valid (EOCD saja)", () => {
+    const z = zipBuffer([])
+    assert.equal(z.length, 22)
+    assert.equal(z.readUInt32LE(0), 0x06054b50)
+  })
+
+  test("package tanpa direktori artefak: gagal jujur", async () => {
+    const { call } = await loadPlugin(tempRoot())
+    const out = await call("deployer_package", {})
+    assert.equal(out.ok, false)
+  })
+})
+
+describe("smoke", () => {
+  test("URL lokal 200 + CSP: semua check pass; 500: check status fail", async () => {
+    const { default: http } = await import("node:http")
+    const server = http.createServer((req, res) => {
+      if (req.url === "/rusak") {
+        res.writeHead(500)
+        res.end("error")
+        return
+      }
+      res.setHeader("content-type", "text/html")
+      res.setHeader("content-security-policy", "default-src 'self'")
+      res.end("<html><head><title>Beranda</title></head><body>halo</body></html>")
+    })
+    const port = await new Promise<number>((resolve) => {
+      server.listen(0, "127.0.0.1", () => resolve((server.address() as any).port))
+    })
+    try {
+      const { call } = await loadPlugin(tempRoot())
+      const good = await call("deployer_smoke", { url: `http://127.0.0.1:${port}/` })
+      assert.equal(good.ok, true, JSON.stringify(good))
+      assert.equal(good.status, 200)
+      assert.ok(good.checks.every((c: any) => c.status === "pass" || c.name === "title"))
+      const bad = await call("deployer_smoke", { url: `http://127.0.0.1:${port}/rusak` })
+      assert.equal(bad.ok, false)
+      assert.equal(bad.status, 500)
+      const invalid = await call("deployer_smoke", { url: "bukan-url" })
+      assert.equal(invalid.ok, false)
+    } finally {
+      server.close()
+    }
+  })
+})
