@@ -433,7 +433,7 @@ export default Plugin.define({
       editor.add({
         name: "smoke",
         description:
-          "Smoke-test a deployed URL: HTTP status, content-type, CSP presence, and page title, with load time in ms.",
+          "Smoke-test a deployed URL: HTTP status, content-type, CSP presence, and page title, with load time in ms. Targets deployed URLs — for the local dev preview use builder_preview and builder audits.",
         input: {
           type: "object",
           properties: { url: { type: "string", description: "Deployed http(s) URL to verify" } },
