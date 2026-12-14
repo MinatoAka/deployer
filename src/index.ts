@@ -7,9 +7,12 @@ import {
   createGithubRelease,
   normalizeTag,
   packageDir,
+  resolveInside,
   rollbackPlan,
   smokeUrl,
   syncDeps,
+  dispatchRaceCI,
+  rebuildProject,
 } from "./release.ts"
 
 // Deployer tools: gerbang terakhir dari build ke rilis.
@@ -35,7 +38,7 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Deploy
 }
 
 const DEPLOY_INTENT =
-  /\b(deploy|release|rilis|publish|terbitkan|pre[-\s]?release|bump\s+versi|versi\s+baru|github\s+release|push\s+tag)\b/i
+  /\b(deploy|release|rilis|publish|terbitkan|pre[-\s]?release|bump\s+versi|versi\s+baru|github\s+release|push\s+tag|race|ci)\b/i
 
 export function detectDeployIntent(text: string): boolean {
   return DEPLOY_INTENT.test(text)
@@ -104,14 +107,81 @@ function buildTools(state: State) {
     return jsonResult({ ok: true, version: r.version, bump: bump ?? (to ? "custom" : "patch"), previous: r.previous, files: r.files })
   }
 
-  const packageTool = async (input: any) => {
+  const packageTool = async (input: any, ctx: any) => {
     const dir = typeof input?.dir === "string" && input.dir.trim() ? input.dir : undefined
+    const warnings: string[] = []
+    let rebuilt = false
+    // Package me-REBUILD dulu secara default: men-zip dist lama tanpa
+    // build ulang pernah menghasilkan artefak basi diam-diam (ditemukan
+    // dari sesi sebelah). rebuild:false melewatinya secara sadar.
+    if (input?.rebuild !== false) {
+      let customCommand: string[] | undefined
+      if (input?.command !== undefined) {
+        const valid =
+          Array.isArray(input.command) &&
+          input.command.length > 0 &&
+          input.command.every((c: unknown) => typeof c === "string" && c.trim().length > 0)
+        if (!valid) {
+          return jsonResult({
+            ok: false,
+            artifact: "",
+            sha256: "",
+            files: 0,
+            size_kb: 0,
+            rebuilt: false,
+            warnings,
+            error: "command harus array string non-kosong [program, ...args]",
+          })
+        }
+        customCommand = input.command.map((c: string) => c.trim())
+      }
+      let targets: string[] | undefined
+      if (input?.targets !== undefined) {
+        const valid =
+          Array.isArray(input.targets) &&
+          input.targets.length > 0 &&
+          input.targets.every(
+            (t: unknown) =>
+              typeof t === "string" &&
+              (/^(native|android|linux)$/i.test(t.trim()) || /^[a-z0-9_]+\/[a-z0-9_]+$/i.test(t.trim())),
+          )
+        if (!valid) {
+          return jsonResult({
+            ok: false,
+            artifact: "",
+            sha256: "",
+            files: 0,
+            size_kb: 0,
+            rebuilt: false,
+            warnings,
+            error: 'targets harus array berisi "native" / "android" / "linux" / "<goos>/<goarch>"',
+          })
+        }
+        targets = input.targets.map((t: string) => t.trim())
+      }
+      const rb = await rebuildProject(root, { command: customCommand, targets, signal: ctx?.signal })
+      if (!rb.ok) {
+        return jsonResult({ ok: false, artifact: "", sha256: "", files: 0, size_kb: 0, rebuilt: false, warnings, error: rb.error })
+      }
+      rebuilt = rb.rebuilt
+      if (rb.warning) warnings.push(rb.warning)
+    } else {
+      warnings.push("rebuild dilewati (rebuild:false) — artefak di-zip apa adanya tanpa build ulang")
+    }
     try {
       const r = packageDir(root, dir)
-      if (!r.ok) return jsonResult({ ok: false, artifact: "", sha256: "", files: 0, size_kb: 0, error: r.error })
-      return jsonResult({ ok: true, artifact: r.artifact, sha256: r.sha256, files: r.files, size_kb: r.sizeKb })
+      if (!r.ok) return jsonResult({ ok: false, artifact: "", sha256: "", files: 0, size_kb: 0, rebuilt, warnings, error: r.error })
+      return jsonResult({
+        ok: true,
+        artifact: r.artifact,
+        sha256: r.sha256,
+        files: r.files,
+        size_kb: r.sizeKb,
+        rebuilt,
+        warnings: [...warnings, ...r.warnings],
+      })
     } catch (err) {
-      return jsonResult({ ok: false, artifact: "", sha256: "", files: 0, size_kb: 0, error: (err as Error).message })
+      return jsonResult({ ok: false, artifact: "", sha256: "", files: 0, size_kb: 0, rebuilt, warnings, error: (err as Error).message })
     }
   }
 
@@ -136,8 +206,28 @@ function buildTools(state: State) {
     const title = str(input?.title)
     const notes = str(input?.notes)
 
+    // Artefak default HANYA zip rilis ini (cocok dengan tag) — folder
+    // release/ menumpuk zip versi lama, dan mengunggah semuanya pernah
+    // mencemari aset setiap rilis (terjadi berulang).
+    const defaultArtifactsFor = (tagWithV: string): string[] => {
+      if (!tagWithV) return []
+      const version = tagWithV.replace(/^v/, "")
+      try {
+        const releaseDir = `${root}/release`
+        if (!fs.existsSync(releaseDir)) return []
+        return fs
+          .readdirSync(releaseDir)
+          .filter((n) => n.endsWith(".zip") && (n.endsWith(`-v${version}.zip`) || n.endsWith(`-${version}.zip`)))
+          .sort()
+          .map((n) => `release/${n}`)
+      } catch {
+        return []
+      }
+    }
+
     if (input?.dryRun === true) {
       const tag = tagRaw ? normalizeTag(tagRaw) : ""
+      const plannedArtifacts = artifacts.length ? artifacts : defaultArtifactsFor(tag)
       return jsonResult({
         ok: true,
         dry_run: true,
@@ -145,10 +235,12 @@ function buildTools(state: State) {
         draft,
         tag,
         url: "",
-        artifacts,
+        artifacts: plannedArtifacts,
         plan: [
           ...(tag ? [`gh release create ${tag}`] : ["gh release create <tag>"]),
-          ...(artifacts.length ? [`unggah ${artifacts.length} artefak: ${artifacts.join(", ")}`] : ["tanpa artefak lampiran"]),
+          ...(plannedArtifacts.length
+            ? [`unggah ${plannedArtifacts.length} artefak: ${plannedArtifacts.join(", ")}`]
+            : ["tanpa artefak lampiran (tidak ada zip yang cocok dengan tag ini di release/)"]),
           ...(title ? [`judul: ${title}`] : []),
           ...(draft ? ["mode draft (belum publik)"] : ["mode publish langsung"]),
         ],
@@ -157,20 +249,7 @@ function buildTools(state: State) {
 
     if (!tagRaw) return jsonResult({ ok: false, released: false, draft, tag: "", url: "", artifacts, error: "tag wajib diisi (mis. v0.2.0)" })
 
-    // artefak default: zip di release/ bila user tidak menentukan
-    let effectiveArtifacts = artifacts
-    if (!effectiveArtifacts.length) {
-      try {
-        const releaseDir = `${root}/release`
-        if (fs.existsSync(releaseDir)) {
-          effectiveArtifacts = fs
-            .readdirSync(releaseDir)
-            .filter((n) => n.endsWith(".zip"))
-            .sort()
-            .map((n) => `release/${n}`)
-        }
-      } catch {}
-    }
+    const effectiveArtifacts = artifacts.length ? artifacts : defaultArtifactsFor(normalizeTag(tagRaw))
 
     const r = await createGithubRelease(root, {
       tag: tagRaw,
@@ -202,30 +281,61 @@ function buildTools(state: State) {
 
   const syncDepsTool = async (input: any, ctx: any) => {
     const scanRoot = typeof input?.root === "string" && input.root.trim() ? input.root.trim() : state.root
-    // root kustom harus tetap di dalam root sesi
+    // root kustom harus tetap di dalam root sesi — termasuk menolak
+    // ".." persis dan symlink yang menunjuk keluar (resolveInside
+    // memeriksa ancestor terdekat via realpath).
     let effectiveRoot = state.root
     if (scanRoot !== state.root) {
       const rootAbs = path.resolve(state.root)
       const target = path.isAbsolute(scanRoot) ? path.resolve(scanRoot) : path.resolve(rootAbs, scanRoot)
-      const rel = path.relative(rootAbs, target)
-      if (rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) {
-        return jsonResult({ ok: false, libraries: [], outdated: [], updated: [], errors: [`root di luar proyek sesi: ${scanRoot}`] })
+      if (target !== rootAbs) {
+        const resolved = resolveInside(state.root, target)
+        if (!resolved) {
+          return jsonResult({ ok: false, libraries: [], outdated: [], updated: [], errors: [`root di luar proyek sesi: ${scanRoot}`] })
+        }
+        effectiveRoot = resolved.abs
       }
-      effectiveRoot = target
     }
     const r = await syncDeps(effectiveRoot, { confirm: input?.confirm === true, signal: ctx?.signal })
-    if (!r.ok) return jsonResult({ ok: false, libraries: [], outdated: [], updated: [], errors: [r.error] })
+    if (!r.ok) return jsonResult({ ok: false, libraries: [], outdated: [], updated: [], errors: [r.error], warnings: [] })
     return jsonResult({
       ok: r.errors.length === 0,
       libraries: r.libraries,
       outdated: r.outdated,
       updated: r.updated,
       errors: r.errors,
+      warnings: r.warnings,
       scanned_projects: r.scanned_projects,
     })
   }
 
-  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool }
+  const ciRaceTool = async (input: any, ctx: any) => {
+    const timeoutMs =
+      typeof input?.timeoutMs === "number" && Number.isFinite(input.timeoutMs)
+        ? Math.min(1800000, Math.max(10000, Math.round(input.timeoutMs)))
+        : undefined
+    const r = await dispatchRaceCI(root, {
+      workflow: str(input?.workflow) || undefined,
+      branch: str(input?.branch) || undefined,
+      wait: input?.wait !== false,
+      timeoutMs,
+      signal: ctx?.signal,
+    })
+    return jsonResult({
+      ok: r.ok,
+      workflow: r.workflow,
+      ref: r.ref,
+      run_id: r.run_id,
+      url: r.url,
+      status: r.status,
+      conclusion: r.conclusion,
+      warnings: r.warnings,
+      errors: r.errors,
+      ...(r.error ? { error: r.error } : {}),
+    })
+  }
+
+  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool, ciRace: ciRaceTool }
 }
 
 const checkSchema = {
@@ -400,10 +510,15 @@ export default Plugin.define({
       editor.add({
         name: "package",
         description:
-          "Zip the detected web output directory (or a given dir) into release/<name>-v<version>.zip with its SHA256, file count, and size.",
+          "Rebuild the project first (default; detected npm/pnpm/yarn/bun build script, Go native + android/arm64 + linux/amd64 cross-builds via targets, or explicit command argv), then zip the detected web output directory (or a given dir) into release/<name>-v<version>.zip with its SHA256, file count, and size. Set rebuild:false to skip the build step and zip what is already there.",
         input: {
           type: "object",
-          properties: { dir: { type: "string", description: "Optional artifact directory (default: detected dist/build/out)" } },
+          properties: {
+            dir: { type: "string", description: "Optional artifact directory (default: detected dist/build/out)" },
+            rebuild: { type: "boolean", description: "Run the build before zipping (default true; set false to zip existing artifacts as-is)" },
+            command: { type: "array", items: { type: "string" }, description: "Explicit build command argv, e.g. [\"npm\",\"run\",\"build\"] (default: auto-detect from lockfile + scripts.build)" },
+            targets: { type: "array", items: { type: "string" }, description: "Go cross-compile targets (default: native + android/arm64 + linux/amd64, static CGO_ENABLED=0 with -android-arm64/-linux-amd64 suffixes); entries: \"native\", \"android\", \"linux\", or \"<goos>/<goarch>\"" },
+          },
           additionalProperties: false,
         },
         output: {
@@ -414,6 +529,8 @@ export default Plugin.define({
             sha256: { type: "string" },
             files: { type: "number" },
             size_kb: { type: "number" },
+            rebuilt: { type: "boolean" },
+            warnings: { type: "array", items: { type: "string" } },
             error: { type: "string" },
           },
           required: ["ok", "artifact"],
@@ -529,6 +646,7 @@ export default Plugin.define({
             outdated: { type: "array", items: { type: "object", additionalProperties: true } },
             updated: { type: "array", items: { type: "string" } },
             errors: { type: "array", items: { type: "string" } },
+            warnings: { type: "array", items: { type: "string" } },
             scanned_projects: { type: "number" },
             error: { type: "string" },
           },
@@ -537,6 +655,40 @@ export default Plugin.define({
         },
         options: { namespace: "deployer", codemode: true },
         execute: tools.syncDeps,
+      })
+      editor.add({
+        name: "ci_race",
+        description:
+          "Dispatch the repo's race workflow on GitHub (go test -race) and wait for its conclusion — the local fallback when this machine cannot run the race detector. Needs gh auth and a race workflow in the repo.",
+        input: {
+          type: "object",
+          properties: {
+            workflow: { type: "string", description: "Workflow name/path (default: auto-detect a workflow with race in its name/path)" },
+            branch: { type: "string", description: "Ref to run on (default: current branch)" },
+            wait: { type: "boolean", description: "Wait for completion (default true)" },
+            timeoutMs: { type: "integer", minimum: 10000, maximum: 1800000 },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            workflow: { type: "string" },
+            ref: { type: "string" },
+            run_id: { type: "number" },
+            url: { type: "string" },
+            status: { type: "string" },
+            conclusion: { type: "string" },
+            warnings: { type: "array", items: { type: "string" } },
+            errors: { type: "array", items: { type: "string" } },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "deployer", codemode: true },
+        execute: tools.ciRace,
       })
     })
   },

@@ -183,11 +183,12 @@ export function detectVersionSources(root: string): VersionSource[] {
   if (cargo) sources.push({ file: "Cargo.toml", version: cargo })
 
   // Proyek Go: versi hidup di file kode (go.mod sendiri tidak memuat
-  // versi proyek) — cari pola Version = "x.y.z" di kandidat umum.
+  // versi proyek) — cari deklarasi Version di kandidat umum. Baris
+  // komentar sengaja tidak cocok: regex berjangkar ke awal baris.
   for (const rel of GO_VERSION_FILES) {
     try {
       const text = fs.readFileSync(path.join(root, rel), "utf8")
-      const m = text.match(/\bVersion\s*(?:string\s*)?=\s*"([^"]+)"/)
+      const m = text.match(/^\s*(?:const|var)?\s*Version(?:\s+string)?\s*=\s*"([^"]+)"/m)
       if (m) sources.push({ file: rel, version: m[1] })
     } catch {}
   }
@@ -195,8 +196,45 @@ export function detectVersionSources(root: string): VersionSource[] {
 }
 
 function parseCore(v: string): [number, number, number] | undefined {
-  const m = v.trim().match(/^(\d+)\.(\d+)\.(\d+)/)
+  const m = v.trim().replace(/^v/i, "").match(/^(\d+)\.(\d+)\.(\d+)/)
   return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : undefined
+}
+
+interface Semver {
+  core: [number, number, number]
+  pre: string[]
+}
+
+/** Parse semver penuh (v-prefix dan +build diterima/dibuang). */
+export function parseSemver(v: string): Semver | undefined {
+  const m = v.trim().replace(/^v/i, "").replace(/\+.*$/, "").match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/)
+  if (!m) return undefined
+  return {
+    core: [Number(m[1]), Number(m[2]), Number(m[3])],
+    pre: m[4] ? m[4].split(".") : [],
+  }
+}
+
+export function compareSemver(a: Semver, b: Semver): number {
+  const core = compareCore(a.core, b.core)
+  if (core !== 0) return core
+  if (!a.pre.length && !b.pre.length) return 0
+  if (!a.pre.length) return 1
+  if (!b.pre.length) return -1
+  for (let i = 0; i < Math.max(a.pre.length, b.pre.length); i++) {
+    if (i >= a.pre.length) return -1
+    if (i >= b.pre.length) return 1
+    const x = a.pre[i]
+    const y = b.pre[i]
+    if (x === y) continue
+    const xn = /^\d+$/.test(x)
+    const yn = /^\d+$/.test(y)
+    if (xn && yn) return Number(x) - Number(y)
+    if (xn) return -1
+    if (yn) return 1
+    return x < y ? -1 : 1
+  }
+  return 0
 }
 
 function compareCore(a: [number, number, number], b: [number, number, number]): number {
@@ -222,34 +260,39 @@ export function bumpVersion(
   if (!sources.length) {
     return { ok: false, error: "tidak ada sumber versi yang ditemukan (package.json/package-lock.json/pyproject.toml/Cargo.toml/internal/version/*.go)" }
   }
-  const primary = sources.find((s) => s.file === "package.json") ?? sources[0]
-  const current = parseCore(primary.version)
-  if (!current) return { ok: false, error: `versi saat ini tidak bisa dibaca: ${primary.version}` }
+  // Basis bump adalah versi TERBESAR antar-sumber, bukan sumber utama:
+  // sumber yang divergen tidak boleh diam-diam di-downgrade oleh stamp.
+  const parsed = sources
+    .map((s) => ({ file: s.file, version: s.version, semver: parseSemver(s.version) }))
+    .filter((p) => p.semver !== undefined) as { file: string; version: string; semver: Semver }[]
+  if (!parsed.length) {
+    return { ok: false, error: `versi saat ini tidak bisa dibaca: ${sources[0].version} (${sources[0].file})` }
+  }
+  const maxSource = parsed.reduce((best, p) => (compareSemver(p.semver, best.semver) > 0 ? p : best), parsed[0])
 
   let target: string
   if (opts.to !== undefined) {
     const to = opts.to.trim()
-    if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(to)) {
+    if (!/^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(to)) {
       return { ok: false, error: `versi tujuan tidak valid (harus x.y.z): ${to}` }
     }
-    const targetCore = parseCore(to)!
-    const cmp = compareCore(targetCore, current)
+    target = to.replace(/^v/i, "")
+    const cmp = compareSemver(parseSemver(target)!, maxSource.semver)
     if (cmp === 0) {
-      return { ok: false, error: `versi tujuan ${to} sama dengan versi saat ini ${primary.version}` }
+      return { ok: false, error: `versi tujuan ${target} sama dengan versi saat ini tertinggi ${maxSource.version} (${maxSource.file})` }
     }
     if (cmp < 0 && opts.allowDowngrade !== true) {
       return {
         ok: false,
-        error: `versi tujuan ${to} lebih rendah dari saat ini ${primary.version} — untuk reset eksplisit kirim allowDowngrade:true`,
+        error: `versi tujuan ${target} lebih rendah dari versi tertinggi saat ini ${maxSource.version} (${maxSource.file}) — untuk reset eksplisit kirim allowDowngrade:true`,
       }
     }
-    target = to
   } else {
     const bump = (opts.bump ?? "patch").trim().toLowerCase()
     if (bump !== "patch" && bump !== "minor" && bump !== "major") {
       return { ok: false, error: 'bump harus "patch", "minor", atau "major" (atau kirim to)' }
     }
-    target = bumpCore(current, bump)
+    target = bumpCore(maxSource.semver.core, bump)
   }
 
   const previous: Record<string, string> = {}
@@ -269,54 +312,89 @@ export function bumpVersion(
   for (const s of sources) previous[s.file] = s.version
 
   const present = new Set(sources.map((s) => s.file))
-  if (present.has("package.json")) writeJson("package.json", (d) => (d.version = target))
+  const failed: string[] = []
+  if (present.has("package.json") && !writeJson("package.json", (d) => (d.version = target))) failed.push("package.json")
   if (present.has("package-lock.json")) {
-    writeJson("package-lock.json", (d) => {
-      d.version = target
-      if (d.packages?.[""]) d.packages[""].version = target
-    })
+    if (
+      !writeJson("package-lock.json", (d) => {
+        d.version = target
+        if (d.packages?.[""]) d.packages[""].version = target
+      })
+    ) {
+      failed.push("package-lock.json")
+    }
   }
-  const patchToml = (name: string, section: string) => {
+  const patchToml = (name: string, section: string): boolean => {
     try {
       const abs = path.join(root, name)
       const text = fs.readFileSync(abs, "utf8")
       const re = new RegExp(`(\\[${section}\\][\\s\\S]*?^version\\s*=\\s*["'])[^"']*(["'])`, "m")
-      if (!re.test(text)) return
+      if (!re.test(text)) return false
       fs.writeFileSync(abs, text.replace(re, `$1${target}$2`), "utf8")
       files.push(name)
-    } catch {}
+      return true
+    } catch {
+      return false
+    }
   }
-  if (present.has("pyproject.toml")) patchToml("pyproject.toml", "project")
-  if (present.has("Cargo.toml")) patchToml("Cargo.toml", "package")
-  const patchGoVersion = (name: string) => {
+  if (present.has("pyproject.toml") && !patchToml("pyproject.toml", "project")) failed.push("pyproject.toml")
+  if (present.has("Cargo.toml") && !patchToml("Cargo.toml", "package")) failed.push("Cargo.toml")
+  const patchGoVersion = (name: string): boolean => {
     try {
       const abs = path.join(root, name)
       const text = fs.readFileSync(abs, "utf8")
-      const re = /((?:^|\n)[^\n]*?\bVersion\s*(?:string\s*)?=\s*")[^"]*(")/
-      if (!re.test(text)) return
+      const re = /^(\s*(?:const|var)?\s*Version(?:\s+string)?\s*=\s*")[^"]*(")/m
+      if (!re.test(text)) return false
       fs.writeFileSync(abs, text.replace(re, `$1${target}$2`), "utf8")
       files.push(name)
-    } catch {}
+      return true
+    } catch {
+      return false
+    }
   }
-  for (const rel of GO_VERSION_FILES) if (present.has(rel)) patchGoVersion(rel)
+  for (const rel of GO_VERSION_FILES) if (present.has(rel) && !patchGoVersion(rel)) failed.push(rel)
 
   if (!files.length) return { ok: false, error: "tidak ada file versi yang berhasil diperbarui" }
+  // Verifikasi ulang: semua sumber harus persis target — tidak ada
+  // lagi ok:true di atas file yang separuh ter-update atau tak tersentuh.
+  const after = detectVersionSources(root)
+  const mismatched = after.filter((s) => parseSemver(s.version) === undefined || compareSemver(parseSemver(s.version)!, parseSemver(target)!) !== 0)
+  if (failed.length || mismatched.length) {
+    const parts: string[] = []
+    if (failed.length) parts.push(`gagal diperbarui: ${failed.join(", ")}`)
+    if (mismatched.length) parts.push(`tidak sama dengan target ${target}: ${mismatched.map((s) => `${s.file}=${s.version}`).join(", ")}`)
+    return { ok: false, error: `bump sebagian diterapkan (cek git diff): ${parts.join("; ")}` }
+  }
   return { ok: true, version: target, previous, files }
 }
 
 // --- sync_deps: matriks versi library lokal vs go.mod semua consumer ---------
+
+export interface GoReplace {
+  path: string
+  replacement: string
+  version?: string
+}
 
 export interface GoProjectInfo {
   dirAbs: string
   rel: string
   module: string
   requires: { path: string; version: string }[]
+  replaces: GoReplace[]
 }
 
-export function parseGoMod(text: string): { module?: string; requires: { path: string; version: string }[] } {
+export function parseGoMod(text: string): {
+  module?: string
+  requires: { path: string; version: string }[]
+  replaces: GoReplace[]
+} {
   const requires: { path: string; version: string }[] = []
+  const replaces: GoReplace[] = []
   let module: string | undefined
   let inBlock = false
+  let inReplaceBlock = false
+  const replaceRe = /^(\S+)(?:\s+v\S+)?\s+=>\s+(\S+)(?:\s+(v\S+))?$/
   for (const raw of text.split("\n")) {
     const line = raw.replace(/\/\/.*$/, "").trim()
     if (!line) continue
@@ -326,14 +404,29 @@ export function parseGoMod(text: string): { module?: string; requires: { path: s
       inBlock = true
       continue
     }
-    if (inBlock && line === ")") {
+    if (/^replace\s*\($/.test(line)) {
+      inReplaceBlock = true
+      continue
+    }
+    if ((inBlock || inReplaceBlock) && line === ")") {
       inBlock = false
+      inReplaceBlock = false
+      continue
+    }
+    if (inReplaceBlock) {
+      const rm = line.match(replaceRe)
+      if (rm) replaces.push({ path: rm[1], replacement: rm[2], ...(rm[3] ? { version: rm[3] } : {}) })
+      continue
+    }
+    const singleReplace = line.match(/^replace\s+(\S+)(?:\s+v\S+)?\s+=>\s+(\S+)(?:\s+(v\S+))?$/)
+    if (singleReplace) {
+      replaces.push({ path: singleReplace[1], replacement: singleReplace[2], ...(singleReplace[3] ? { version: singleReplace[3] } : {}) })
       continue
     }
     const m = inBlock ? line.match(/^(\S+)\s+(v\S+)$/) : line.match(/^require\s+(\S+)\s+(v\S+)$/)
     if (m) requires.push({ path: m[1], version: m[2] })
   }
-  return { module, requires }
+  return { module, requires, replaces }
 }
 
 const SYNC_SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", "coverage", "vendor", "release"])
@@ -356,6 +449,7 @@ export function discoverGoProjects(root: string): GoProjectInfo[] {
             rel: toPosix(path.relative(rootAbs, dir)) || ".",
             module: parsed.module,
             requires: parsed.requires,
+            replaces: parsed.replaces,
           })
         }
       } catch {}
@@ -377,17 +471,10 @@ export function discoverGoProjects(root: string): GoProjectInfo[] {
 }
 
 function compareVersions(a: string, b: string): number {
-  const pa = parseCore(a)
-  const pb = parseCore(b)
+  const pa = parseSemver(a)
+  const pb = parseSemver(b)
   if (!pa || !pb) return a.localeCompare(b)
-  const core = compareCore(pa, pb)
-  if (core !== 0) return core
-  const preA = a.includes("-") ? a.split("-", 2)[1] : ""
-  const preB = b.includes("-") ? b.split("-", 2)[1] : ""
-  if (preA === preB) return 0
-  if (!preA) return 1
-  if (!preB) return -1
-  return preA.localeCompare(preB)
+  return compareSemver(pa, pb)
 }
 
 export interface SyncDepLibrary {
@@ -402,6 +489,8 @@ export interface SyncDepOutdated {
   module: string
   required: string
   latest: string
+  /** Consumer menimpa modul ini dengan replace path lokal — nomor versi require tidak efektif saat ini. */
+  replaced_local?: boolean
 }
 
 export async function syncDeps(
@@ -414,6 +503,7 @@ export async function syncDeps(
       outdated: SyncDepOutdated[]
       updated: string[]
       errors: string[]
+      warnings: string[]
       scanned_projects: number
     }
   | { ok: false; error: string }
@@ -426,10 +516,16 @@ export async function syncDeps(
     }
   }
 
+  const errors: string[] = []
+  const warnings: string[] = []
   const libraries: SyncDepLibrary[] = []
+  const lsRemoteCache = new Map<string, string>()
   for (const p of projects) {
     const top = await git(p.dirAbs, ["rev-parse", "--show-toplevel"], opts.signal)
-    if (top.code !== 0 || !top.output.trim()) continue
+    if (top.code !== 0 || !top.output.trim()) {
+      warnings.push(`${p.rel}: bukan di dalam git repository — dilewati`)
+      continue
+    }
     const repoAbs = path.resolve(top.output.trim())
     // Prefix subdir dari git sendiri (--show-prefix): kebal perbedaan
     // representasi path bind-mount (/root Termux vs path host aslinya).
@@ -437,18 +533,29 @@ export async function syncDeps(
     const subdirRel =
       prefixRun.code === 0 ? toPosix(prefixRun.output.trim().replace(/\/$/, "")) : toPosix(path.relative(repoAbs, p.dirAbs))
     const prefix = !subdirRel || subdirRel === "." ? "v" : `${subdirRel}/v`
-    const tagsRun = await git(repoAbs, ["tag", "--list", `${prefix}*`, "--sort=-v:refname"], opts.signal)
-    if (tagsRun.code !== 0) continue
+    // Query git dijalankan dari p.dirAbs (bukan repoAbs hasil
+    // --show-toplevel): path toplevel bisa berupa representasi host
+    // bind-mount yang tidak ada di container ini.
+    const tagsRun = await git(p.dirAbs, ["tag", "--list", `${prefix}*`, "--sort=-v:refname"], opts.signal)
+    if (tagsRun.code !== 0) {
+      warnings.push(`${p.rel}: gagal membaca tag lokal — dilewati`)
+      continue
+    }
     const tagNames = new Set(tagsRun.output.split("\n").map((s) => s.trim()).filter(Boolean))
     // Gabung tag dari remote: clone lokal bisa tertinggal tag rilis terbaru.
-    const remoteRun = await git(repoAbs, ["ls-remote", "--tags", "origin"], opts.signal)
-    if (remoteRun.code === 0) {
-      for (const line of remoteRun.output.split("\n")) {
-        const ref = line.trim().split(/\s+/).pop() ?? ""
-        if (!ref.startsWith(`refs/tags/${prefix}`)) continue
-        const tag = ref.slice("refs/tags/".length).replace(/\^\{\}$/, "")
-        if (tag.startsWith(prefix)) tagNames.add(tag)
-      }
+    // ls-remote di-cache per repo: modul monorepo berbagi remote yang sama.
+    let remoteOutput = lsRemoteCache.get(repoAbs)
+    if (remoteOutput === undefined) {
+      const remoteRun = await git(p.dirAbs, ["ls-remote", "--tags", "origin"], opts.signal)
+      remoteOutput = remoteRun.code === 0 ? remoteRun.output : ""
+      lsRemoteCache.set(repoAbs, remoteOutput)
+      if (remoteRun.code !== 0) warnings.push(`${p.rel}: ls-remote origin gagal — hanya tag lokal yang dipakai`)
+    }
+    for (const line of remoteOutput.split("\n")) {
+      const ref = line.trim().split(/\s+/).pop() ?? ""
+      if (!ref.startsWith(`refs/tags/${prefix}`)) continue
+      const tag = ref.slice("refs/tags/".length).replace(/\^\{\}$/, "")
+      if (tag.startsWith(prefix)) tagNames.add(tag)
     }
     const versions = [...tagNames]
       .map((tag) => ({ tag, version: tag.slice(prefix.length) }))
@@ -469,22 +576,33 @@ export async function syncDeps(
       if (!lib || lib.module === consumer.module) continue
       const requiredCore = req.version.replace(/^v/, "")
       if (compareVersions(requiredCore, lib.latest) < 0) {
-        outdated.push({ consumer: consumer.rel, module: req.path, required: req.version, latest: lib.latest })
+        // Replace ke path lokal menimpa nomor versi require — tandai
+        // eksplisit agar tidak terbaca sebagai drift biasa.
+        const localReplace = (consumer.replaces ?? []).find(
+          (r) => r.path === req.path && !r.version && !/^v\d/.test(r.replacement),
+        )
+        outdated.push({
+          consumer: consumer.rel,
+          module: req.path,
+          required: req.version,
+          latest: lib.latest,
+          ...(localReplace ? { replaced_local: true } : {}),
+        })
       }
     }
   }
   outdated.sort((a, b) => a.consumer.localeCompare(b.consumer) || a.module.localeCompare(b.module))
 
   const updated: string[] = []
-  const errors: string[] = []
   if (opts.confirm && outdated.length) {
     const byConsumer = new Map<string, SyncDepOutdated[]>()
     for (const o of outdated) {
       if (!byConsumer.has(o.consumer)) byConsumer.set(o.consumer, [])
       byConsumer.get(o.consumer)!.push(o)
     }
+    const dirByRel = new Map(projects.map((p) => [p.rel, p.dirAbs]))
     for (const [consumerRel, list] of byConsumer) {
-      const consumerAbs = path.resolve(path.resolve(root), consumerRel)
+      const consumerAbs = dirByRel.get(consumerRel) ?? path.resolve(path.resolve(root), consumerRel)
       let edited = false
       for (const o of list) {
         const edit = await runCapture({
@@ -516,7 +634,247 @@ export async function syncDeps(
     }
   }
 
-  return { ok: true, libraries, outdated, updated, errors, scanned_projects: projects.length }
+  return { ok: true, libraries, outdated, updated, errors, warnings, scanned_projects: projects.length }
+}
+
+// --- ci race: dispatch workflow GitHub dari mesin lokal -------------------------
+
+export function parseGithubRemote(url: string): { owner: string; repo: string } | undefined {
+  const m = url.trim().match(/^(?:git@github\.com:|https?:\/\/github\.com\/|ssh:\/\/git@github\.com\/)([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/)
+  return m ? { owner: m[1], repo: m[2] } : undefined
+}
+
+export interface CiRaceResult {
+  ok: boolean
+  workflow: string
+  ref: string
+  run_id?: number
+  url?: string
+  status?: string
+  conclusion?: string
+  warnings: string[]
+  errors: string[]
+  error?: string
+}
+
+interface GhWorkflow {
+  name: string
+  path: string
+}
+
+export async function dispatchRaceCI(
+  root: string,
+  opts: { workflow?: string; branch?: string; wait?: boolean; timeoutMs?: number; signal?: AbortSignal },
+): Promise<CiRaceResult> {
+  const warnings: string[] = []
+  const fail = (error: string, workflow = ""): CiRaceResult => ({
+    ok: false,
+    workflow,
+    ref: "",
+    warnings,
+    errors: [error],
+    error,
+  })
+
+  // Root repo: cwd sesi apa adanya, atau satu-satunya subrepo di bawahnya.
+  let repoAbs = path.resolve(root)
+  const top = await git(repoAbs, ["rev-parse", "--show-toplevel"], opts.signal)
+  if (top.code !== 0 || !top.output.trim()) {
+    const candidates: string[] = []
+    try {
+      for (const e of fs.readdirSync(repoAbs, { withFileTypes: true })) {
+        if (!e.isDirectory() || e.name.startsWith(".")) continue
+        const dir = path.join(repoAbs, e.name)
+        if (fs.existsSync(path.join(dir, ".git"))) candidates.push(dir)
+      }
+    } catch {}
+    if (candidates.length === 1) {
+      repoAbs = candidates[0]
+      warnings.push(`root sesi bukan repo; memakai satu-satunya subrepo ${path.basename(repoAbs)}`)
+    } else if (candidates.length > 1) {
+      return fail(`root sesi bukan git repository dan ditemukan beberapa subrepo: ${candidates.map((c) => path.basename(c)).join(", ")} — tentukan lewat sesi di root repo yang dimaksud`)
+    } else {
+      return fail("bukan git repository — dispatch CI butuh repo git (atau buka sesi di root repo)")
+    }
+  } else {
+    repoAbs = path.resolve(top.output.trim())
+  }
+
+  const remote = await git(repoAbs, ["remote", "get-url", "origin"], opts.signal)
+  if (remote.code !== 0 || !parseGithubRemote(remote.output)) {
+    return fail("remote origin bukan repository GitHub yang bisa di-dispatch lewat gh workflow run")
+  }
+
+  const ghBin = findExecutable("gh")
+  if (!ghBin) return fail("gh tidak ditemukan di PATH — install GitHub CLI dulu")
+
+  const branchRun = await git(repoAbs, ["branch", "--show-current"], opts.signal)
+  const ref = (opts.branch ?? "").trim() || branchRun.output.trim()
+  if (!ref || ref === "HEAD") return fail("branch tidak terdeteksi (detached HEAD) — tentukan lewat input branch")
+
+  const listRun = await runCapture({
+    program: ghBin,
+    args: ["workflow", "list", "--json", "name,path"],
+    cwd: repoAbs,
+    timeoutMs: 30000,
+    signal: opts.signal,
+  })
+  if (listRun.spawnError || listRun.code !== 0) {
+    return fail(`gagal membaca daftar workflow dari GitHub${listRun.spawnError ? ` (${listRun.spawnError})` : ""}`)
+  }
+  let workflows: GhWorkflow[] = []
+  try {
+    workflows = JSON.parse(listRun.output)
+  } catch {
+    return fail("output gh workflow list tidak bisa diparse")
+  }
+  const wanted = (opts.workflow ?? "").trim()
+  let workflow: GhWorkflow | undefined
+  if (wanted) {
+    workflow = workflows.find((w) => w.path === wanted || w.name === wanted)
+  } else {
+    const raceCandidates = workflows.filter((w) => /race/i.test(`${w.name} ${w.path}`))
+    raceCandidates.sort((a, b) => {
+      const score = (w: GhWorkflow): number => {
+        const base = w.path.split("/").pop() ?? w.path
+        if (/^race\.ya?ml$/i.test(base)) return 0
+        if (/^race\b/i.test(w.name)) return 1
+        return 2
+      }
+      return score(a) - score(b)
+    })
+    workflow = raceCandidates[0]
+    if (workflow && raceCandidates.length > 1) {
+      warnings.push(
+        `beberapa workflow race ditemukan (${raceCandidates.map((w) => w.path).join(", ")}); memakai ${workflow.path} — tentukan lewat input workflow untuk memilih yang lain`,
+      )
+    }
+  }
+  workflow = workflow ?? undefined
+  if (!workflow) {
+    const names = workflows.map((w) => `${w.name} (${w.path})`).join(", ") || "(tidak ada)"
+    return fail(`workflow race tidak ditemukan. Workflow yang ada: ${names}. Tambahkan .github/workflows/race.yml dengan job go test -race, atau tentukan workflow lewat input workflow`)
+  }
+
+  const ahead = await git(repoAbs, ["rev-list", "--count", "@{upstream}..HEAD"], opts.signal)
+  if (ahead.code === 0 && Number(ahead.output.trim()) > 0) {
+    warnings.push(`${ahead.output.trim()} commit lokal belum ter-push — workflow berjalan dari ref ${ref} di remote, bukan commit lokalmu`)
+  }
+
+  const listRuns = async (): Promise<{ runs: any[]; error?: string }> => {
+    const r = await runCapture({
+      program: ghBin,
+      args: ["run", "list", "--workflow", workflow.path, "--branch", ref, "--limit", "5", "--json", "databaseId,status,conclusion,url"],
+      cwd: repoAbs,
+      timeoutMs: 30000,
+      signal: opts.signal,
+    })
+    if (r.spawnError || r.code !== 0) return { runs: [], error: r.spawnError ?? `gh run list exit ${r.code}` }
+    try {
+      const parsed = JSON.parse(r.output)
+      return { runs: Array.isArray(parsed) ? parsed : [] }
+    } catch {
+      return { runs: [], error: "output gh run list tidak bisa diparse" }
+    }
+  }
+  const beforeResult = await listRuns()
+  if (beforeResult.error) {
+    // Tanpa snapshot run terakhir, run baru tidak bisa dibedakan dari
+    // run lama — dispatch dalam kondisi buta seperti ini berbahaya.
+    return {
+      ok: false,
+      workflow: workflow.path,
+      ref,
+      warnings,
+      errors: [`tidak bisa membaca daftar run sebelum dispatch (${beforeResult.error}) — dispatch dibatalkan`],
+      error: "gagal membaca run existing sebelum dispatch",
+    }
+  }
+  const beforeId = beforeResult.runs[0]?.databaseId as number | undefined
+
+  const dispatched = await runCapture({
+    program: ghBin,
+    args: ["workflow", "run", workflow.path, "--ref", ref],
+    cwd: repoAbs,
+    timeoutMs: 60000,
+    signal: opts.signal,
+  })
+  if (dispatched.spawnError || dispatched.code !== 0) {
+    return fail(`gh workflow run gagal${dispatched.spawnError ? ` (${dispatched.spawnError})` : ""}`, workflow.path)
+  }
+
+  const findRun = async (deadlineMs: number) => {
+    const deadline = Date.now() + deadlineMs
+    for (;;) {
+      const { runs } = await listRuns()
+      // Hanya run yang BUKAN snapshot sebelum dispatch yang sah.
+      // Di deadline, kembalikan undefined — jangan pernah run lama.
+      const fresh = runs.find((r) => r.databaseId !== beforeId)
+      if (fresh) return fresh
+      if (Date.now() >= deadline) return undefined
+      await new Promise((r) => setTimeout(r, 3000))
+    }
+  }
+  const run = await findRun(60000)
+  if (!run?.databaseId) {
+    return { ok: false, workflow: workflow.path, ref, warnings, errors: ["workflow ter-dispatch tapi run barunya tidak terlihat dalam 60 detik"], error: "run workflow tidak ditemukan setelah dispatch" }
+  }
+
+  const timeoutMs = Math.min(1800000, Math.max(10000, opts.timeoutMs ?? 600000))
+  let current = run
+  if (opts.wait !== false) {
+    const deadline = Date.now() + timeoutMs
+    while (current.status !== "completed" && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 5000))
+      const { runs } = await listRuns()
+      const updated = runs.find((r) => r.databaseId === current.databaseId)
+      if (updated) current = updated
+      if (opts.signal?.aborted) break
+    }
+  }
+  const completed = current.status === "completed"
+  const success = completed && current.conclusion === "success"
+  const errors: string[] = []
+  let timeoutError: string | undefined
+  if (!completed && opts.wait === false) {
+    warnings.push(`workflow ter-dispatch; run ${current.databaseId} masih ${current.status ?? "unknown"} (wait:false)`)
+  } else if (!completed) {
+    timeoutError = `timeout menunggu run selesai setelah ${timeoutMs}ms (status terakhir: ${current.status ?? "unknown"}) — run ${current.databaseId} tetap berjalan di GitHub`
+    errors.push(timeoutError)
+  }
+  if (completed && !success) {
+    const logRun = await runCapture({
+      program: ghBin,
+      args: ["run", "view", String(current.databaseId), "--log-failed"],
+      cwd: repoAbs,
+      timeoutMs: 120000,
+      signal: opts.signal,
+      maxOutputChars: 1_000_000,
+    })
+    if (logRun.code === 0) {
+      for (const line of logRun.output.split("\n")) {
+        // Log gh berprefix job/step/timestamp — FAIL tidak harus di awal baris.
+        if (/DATA RACE|ThreadSanitizer|--- FAIL|\bFAIL\b|panic:/.test(line) && errors.length < 20) {
+          errors.push(line.trim().slice(0, 200))
+        }
+      }
+    }
+    if (!errors.length) errors.push(`workflow selesai dengan conclusion ${current.conclusion ?? "unknown"}`)
+  }
+  return {
+    // wait:false dengan run yang baru saja ter-dispatch adalah sukses
+    // (dispatch berhasil; hasil akhir belum diketahui).
+    ok: success || (!completed && opts.wait === false),
+    workflow: workflow.path,
+    ref,
+    run_id: current.databaseId,
+    url: typeof current.url === "string" ? current.url : undefined,
+    status: current.status,
+    conclusion: typeof current.conclusion === "string" ? current.conclusion : undefined,
+    warnings,
+    errors,
+    ...(timeoutError ? { error: timeoutError } : {}),
+  }
 }
 
 // --- check_release -------------------------------------------------------------
@@ -669,8 +1027,175 @@ export function zipBuffer(entries: { name: string; data: Buffer; mtimeMs: number
   return Buffer.concat([...locals, ...centrals, eocd])
 }
 
+/**
+ * Perintah build proyek dari manifest-nya:
+ * - JS/TS: lockfile + scripts.build (pnpm/yarn/bun/npm) — satu perintah.
+ * - Go: satu-satunya cmd/<nama>/main.go (atau main.go di root → binary
+ *   bernama modul). Output dir memakai kandidat artefak yang ada
+ *   (dist/build/out...), default dist/. Proyek Go multi-binary ambigu
+ *   dan tidak ditebak — pakai command eksplisit.
+ *
+ * Untuk Go, build native selalu pertama (<out>/<nama> polos), lalu
+ * cross-compile statis (CGO_ENABLED=0) untuk tiap target di `targets`
+ * (default android/arm64 + linux/amd64) dengan suffix
+ * `<out>/<nama>-<goos>-<goarch>` — paket rilis yang sama bisa dipakai
+ * di Termux/Android maupun server Linux x86. Target sah berbentuk
+ * "native" atau "<goos>/<goarch>"; alias "android" = android/arm64,
+ * "linux" = linux/amd64.
+ */
+export function detectBuildCommands(root: string, targets?: string[]): string[][] {
+  const has = (name: string): boolean => {
+    try {
+      return fs.existsSync(path.join(root, name))
+    } catch {
+      return false
+    }
+  }
+  let jsBuild = false
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"))
+    jsBuild = typeof pkg?.scripts?.build === "string" && pkg.scripts.build.trim().length > 0
+  } catch {}
+  if (jsBuild) {
+    if (has("pnpm-lock.yaml")) return [["pnpm", "run", "build"]]
+    if (has("yarn.lock")) return [["yarn", "run", "build"]]
+    if (has("bun.lockb") || has("bun.lock")) return [["bun", "run", "build"]]
+    return [["npm", "run", "build"]]
+  }
+  if (!has("go.mod")) return []
+  const outDir =
+    WEB_OUT_CANDIDATES.find((c) => {
+      try {
+        return fs.statSync(path.join(root, c)).isDirectory()
+      } catch {
+        return false
+      }
+    }) ?? "dist"
+  const cmdRoot = path.join(root, "cmd")
+  let entries: fs.Dirent[] = []
+  try {
+    entries = fs.readdirSync(cmdRoot, { withFileTypes: true })
+  } catch {}
+  const mains = entries
+    .filter((e) => e.isDirectory() && fs.existsSync(path.join(cmdRoot, e.name, "main.go")))
+    .map((e) => e.name)
+
+  let binName: string | undefined
+  let pkgPath: string | undefined
+  if (mains.length === 1) {
+    binName = mains[0]
+    pkgPath = `./cmd/${mains[0]}`
+  } else if (mains.length === 0 && has("main.go")) {
+    binName = path.basename(path.resolve(root))
+    try {
+      const m = fs.readFileSync(path.join(root, "go.mod"), "utf8").match(/^module\s+(\S+)/m)
+      if (m) binName = m[1].split("/").pop() ?? binName
+    } catch {}
+    pkgPath = "."
+  }
+  if (!binName || !pkgPath) return []
+
+  const wanted = (targets && targets.length ? targets : ["native", "android/arm64", "linux/amd64"]).map((t) => {
+    const raw = t.trim().toLowerCase()
+    if (raw === "android") return "android/arm64"
+    if (raw === "linux") return "linux/amd64"
+    return raw
+  })
+  const goBuild = (target: string): string[] | undefined => {
+    if (target === "native") return ["go", "build", "-o", `${outDir}/${binName}`, pkgPath!]
+    const m = target.match(/^([a-z0-9_]+)\/([a-z0-9_]+)$/)
+    if (!m) return undefined
+    const [, goos, goarch] = m
+    return [
+      "env",
+      "CGO_ENABLED=0",
+      `GOOS=${goos}`,
+      `GOARCH=${goarch}`,
+      "go",
+      "build",
+      "-o",
+      `${outDir}/${binName}-${goos}-${goarch}`,
+      pkgPath!,
+    ]
+  }
+  const out: string[][] = []
+  for (const t of wanted) {
+    const cmd = goBuild(t)
+    if (cmd) out.push(cmd)
+  }
+  return out
+}
+
+/** Perintah build pertama (native) — kompatibilitas pemanggil lama. */
+export function detectBuildCommand(root: string): string[] | undefined {
+  return detectBuildCommands(root, ["native"])[0]
+}
+
+export type RebuildResult =
+  | { ok: true; rebuilt: boolean; command?: string[]; commands?: string[][]; warning?: string }
+  | { ok: false; error: string; command?: string[] }
+
+/**
+ * Jalankan build proyek sebelum packaging. Tanpa perintah eksplisit,
+ * perintah dideteksi dari manifest (JS satu build; Go native +
+ * cross-compile android/linux sesuai targets). Tidak ada perintah
+ * terdeteksi bukan kegagalan (artefak di-zip apa adanya, dengan
+ * warning). Timeout per perintah 600 detik.
+ */
+export async function rebuildProject(
+  root: string,
+  opts: { command?: string[]; commands?: string[][]; targets?: string[]; signal?: AbortSignal } = {},
+): Promise<RebuildResult> {
+  const commandList: string[][] = opts.command ? [opts.command] : (opts.commands ?? detectBuildCommands(root, opts.targets))
+  if (!commandList.length) {
+    return {
+      ok: true,
+      rebuilt: false,
+      warning:
+        "perintah build tidak terdeteksi otomatis (package.json scripts.build / satu-satunya cmd/*/main.go Go) — artefak di-zip apa adanya; tentukan command eksplisit atau jalankan build proyekmu dulu bila perlu yang segar",
+    }
+  }
+  for (const command of commandList) {
+    const program = command[0]
+    const programPath = program.includes("/") ? program : findExecutable(program)
+    if (!programPath) return { ok: false, error: `perintah build tidak ditemukan di PATH: ${program}`, command }
+    // go build -o <dir>/<bin> (langsung atau lewat env pembungkus
+    // cross-compile): pastikan dir keluarnya ada (dist baru), dan
+    // hapus output lama — go build menolak menimpa file yang bukan
+    // object file hasil build sebelumnya.
+    const goIndex = command.indexOf("go")
+    if (goIndex >= 0) {
+      const oi = command.indexOf("-o", goIndex)
+      const out = oi >= 0 ? command[oi + 1] : undefined
+      if (out && !path.isAbsolute(out)) {
+        try {
+          fs.mkdirSync(path.join(root, path.dirname(out)), { recursive: true })
+          const outAbs = path.join(root, out)
+          if (fs.statSync(outAbs).isFile()) fs.rmSync(outAbs, { force: true })
+        } catch {}
+      }
+    }
+    const r = await runCapture({
+      program: programPath,
+      args: command.slice(1),
+      cwd: root,
+      timeoutMs: 600000,
+      signal: opts.signal,
+      maxOutputChars: 1_000_000,
+    })
+    if (r.spawnError) return { ok: false, error: `build gagal dijalankan (${r.spawnError}): ${command.join(" ")}`, command }
+    if (r.aborted) return { ok: false, error: "build dibatalkan", command }
+    if (r.timedOut) return { ok: false, error: `build timeout setelah 600 detik: ${command.join(" ")}`, command }
+    if (r.code !== 0) {
+      const tail = r.output.trim().split("\n").filter(Boolean).slice(-5).join(" | ").slice(0, 500)
+      return { ok: false, error: `build gagal (exit ${r.code}): ${command.join(" ")}${tail ? ` — ${tail}` : ""}`, command }
+    }
+  }
+  return { ok: true, rebuilt: true, command: commandList[0], commands: commandList }
+}
+
 export type PackageResult =
-  | { ok: true; artifact: string; sha256: string; files: number; sizeKb: number }
+  | { ok: true; artifact: string; sha256: string; files: number; sizeKb: number; warnings: string[] }
   | { ok: false; error: string }
 
 export function packageDir(root: string, dirInput?: string): PackageResult {
@@ -733,6 +1258,41 @@ export function packageDir(root: string, dirInput?: string): PackageResult {
   if (totalBytes > 512 * 1024 * 1024) return { ok: false, error: "total artefak melebihi 512 MiB" }
 
   const version = detectVersionSources(root)[0]?.version ?? "latest"
+
+  // Jaring pengaman staleness (Isu 1): artefak yang lebih tua dari file
+  // versi berarti build belum dijalankan setelah bump — menolak lebih
+  // baik daripada men-zip diam-diam biner versi lama.
+  const warnings: string[] = []
+  const versionFiles = detectVersionSources(root)
+  if (version !== "latest" && versionFiles.length) {
+    let newestVersionMs = 0
+    let newestVersionFile = ""
+    for (const vf of versionFiles) {
+      try {
+        const mt = fs.statSync(path.join(root, vf.file)).mtimeMs
+        if (mt > newestVersionMs) {
+          newestVersionMs = mt
+          newestVersionFile = vf.file
+        }
+      } catch {}
+    }
+    const newestArtifactMs = Math.max(...entries.map((e) => e.mtimeMs))
+    if (newestVersionMs > 0 && newestArtifactMs < newestVersionMs) {
+      return {
+        ok: false,
+        error: `artefak di ${relDir}/ lebih tua dari file versi ${newestVersionFile} — jalankan build dulu (package dengan rebuild aktif, atau builder_build_*) agar isi zip sesuai versi proyek v${version}`,
+      }
+    }
+    // Isu 4: string versi harus ada di isi paket (biner Go hasil build
+    // memuatnya). Tidak ada bukan kegagalan — tapi layak diperingatkan.
+    const needle = Buffer.from(version.replace(/^v/, ""))
+    const found = entries.some((e) => e.data.length <= 64 * 1024 * 1024 && e.data.includes(needle))
+    if (!found) {
+      warnings.push(
+        `string versi ${version} tidak ditemukan di isi artefak — verifikasi manual bahwa biner dibangun dari sumber versi ini (mis. jalankan biner --version dari dalam zip)`,
+      )
+    }
+  }
   const safeName = relDir.replace(/^\./, "").replace(/[^A-Za-z0-9._-]+/g, "-")
   const artifactName = `${safeName}-v${version}.zip`
   const outDir = path.join(root, "release")
@@ -746,6 +1306,7 @@ export function packageDir(root: string, dirInput?: string): PackageResult {
     sha256: crypto.createHash("sha256").update(zip).digest("hex"),
     files: entries.length,
     sizeKb: Math.round((zip.length / 1024) * 10) / 10,
+    warnings,
   }
 }
 
@@ -790,6 +1351,60 @@ export async function createGithubRelease(
     }
     artifactAbs.push(resolved.abs)
   }
+
+  const ghPath = findExecutable("gh")!
+  const ghRun = (args: string[]) =>
+    runCapture({ program: ghPath, args, cwd: root, timeoutMs: 120000, signal: opts.signal, maxOutputChars: 200000 })
+  const tailOf = (r: CaptureResult): string =>
+    r.output.trim().split("\n").filter(Boolean).slice(-3).join(" | ").slice(0, 300)
+
+  // Draft untuk tag ini sudah ada? Promosikan draft yang sama — membuat
+  // release baru di sampingnya meninggalkan draft yatim untagged.
+  const view = await ghRun(["release", "view", tag, "--json", "tagName,isDraft,url"])
+  let existingDraftUrl: string | undefined
+  if (view.code === 0) {
+    let parsed: any
+    try {
+      parsed = JSON.parse(view.output)
+    } catch {
+      return { ok: false, error: "output gh release view tidak bisa diparse" }
+    }
+    if (parsed?.isDraft !== true) {
+      return { ok: false, error: `release ${tag} sudah terbit (bukan draft) — tidak ada yang perlu dibuat` }
+    }
+    existingDraftUrl = typeof parsed.url === "string" ? parsed.url : ""
+  } else if (!/not found/i.test(view.output)) {
+    const tail = tailOf(view)
+    return { ok: false, error: `gagal memeriksa release ${tag} yang sudah ada${tail ? ` — ${tail}` : ""}` }
+  }
+
+  if (existingDraftUrl !== undefined) {
+    if (artifactAbs.length) {
+      const up = await ghRun(["release", "upload", tag, ...artifactAbs, "--clobber"])
+      if (up.code !== 0 || up.spawnError) {
+        return { ok: false, error: `unggah artefak ke draft ${tag} gagal${up.spawnError ? ` (${up.spawnError})` : ` — ${tailOf(up)}`}` }
+      }
+    }
+    if (!opts.draft) {
+      const pub = await ghRun(["release", "edit", tag, "--draft=false"])
+      if (pub.code !== 0 || pub.spawnError) {
+        return { ok: false, error: `mempublikasikan draft ${tag} gagal${pub.spawnError ? ` (${pub.spawnError})` : ` — ${tailOf(pub)}`}` }
+      }
+    }
+    return { ok: true, tag, draft: opts.draft, url: existingDraftUrl, artifacts: opts.artifacts }
+  }
+
+  // Tag wajib sudah ada di remote origin: gh release create --draft
+  // untuk tag yang belum ter-push menghasilkan draft yatim
+  // untagged-<hash> di GitHub (terjadi berulang di rilis ChronosPrem).
+  const remoteTag = await git(root, ["ls-remote", "--tags", "origin", `refs/tags/${tag}`], opts.signal)
+  if (remoteTag.code !== 0 || !remoteTag.output.trim()) {
+    return {
+      ok: false,
+      error: `tag ${tag} belum ada di remote origin — push dulu (git push origin ${tag}) sebelum membuat release; draft untuk tag yang belum ter-push menjadi draft yatim untagged di GitHub`,
+    }
+  }
+
   const notes = (opts.notes ?? "").trim() || (await defaultReleaseNotes(root, tag, opts.signal))
   const args = ["release", "create", tag, ...artifactAbs, "--title", (opts.title ?? "").trim() || tag, "--notes", notes]
   if (opts.draft) args.push("--draft")

@@ -72,17 +72,44 @@ versi sama sekali, balasannya `ok:false` jujur. File JSON ditulis
 ulang dengan format 2-spasi; perubahan versi saja yang bermakna,
 format sisanya dinormalisasi ulang oleh JSON.stringify.
 
-### `deployer_package` `{dir?}` → `{ok, artifact, sha256, files, size_kb}`
+### `deployer_package` `{dir?, rebuild?, command?}` → `{ok, artifact, sha256, files, size_kb, rebuilt, warnings}`
 
-Me-zip satu direktori artefak ke `release/<nama>-v<versi>.zip` dalam
-proyek (dibuat bila belum ada) dan menghitung SHA256 seluruh file zip.
+Menjalankan build proyek DULU (default), lalu me-zip satu direktori
+artefak ke `release/<nama>-v<versi>.zip` dalam proyek dan menghitung
+SHA256 seluruh file zip. Zip tanpa build ulang pernah menghasilkan
+rilis berisi biner versi sebelumnya secara diam-diam (kasus nyata
+ChronosPrem v0.5.0: nama zip 0.5.0, isi masih 0.4.0) — itu sebabnya
+build kini bagian dari package, bukan langkah terpisah yang mudah
+dilupakan.
 
+- `rebuild` default `true`. Perintah build terdeteksi otomatis:
+  JS/TS dari lockfile + `scripts.build` (pnpm/yarn/bun/npm), Go dari
+  satu-satunya `cmd/<nama>/main.go` →
+  `go build -o <out>/<nama> ./cmd/<nama>` (atau `main.go` di root).
+  Untuk Go, build native selalu diikuti cross-compile statis
+  (`CGO_ENABLED=0`) ke `android/arm64` dan `linux/amd64` (suffix
+  `-android-arm64` / `-linux-amd64` di nama file) agar satu paket
+  rilis bisa jalan di Termux/Android maupun server Linux —
+  atur lewat `targets` (`["native"]`, `["linux/amd64"]`, dst.).
+  Proyek yang bergantung CGO lintas platform akan gagal di
+  cross-compile; untuk itu pakai `targets: ["native"]` atau
+  `command` eksplisit. `command` (argv eksplisit) mengoverride
+  deteksi — wajib untuk proyek Go multi-binary.
+  `rebuild: false` men-zip apa adanya dengan warning. Build yang
+  gagal menggagalkan package (zip tidak dibuat).
 - Tanpa `dir`: direktori terdeteksi dari kandidat output web yang ada
   (`dist`, `build`, `out`, `.output/public`, `.output`).
 - Dengan `dir`: direktori itu di dalam proyek (divalidasi).
 - Symlink dilewati; batas 5000 file dan total isi 512 MiB.
 - Nama artefak memakai versi terdeteksi, mis. `dist-v1.2.3.zip`;
   tanpa sumber versi memakai akhiran `vlatest`.
+- Gate staleness: artefak yang mtime-nya lebih tua dari file versi
+  (mis. `internal/version/version.go`) DITOLAK dengan pesan build
+  dulu — jaring pengaman terakhir bila build dilewati/digagalkan.
+- Bila string versi proyek tidak ditemukan di isi paket, balasannya
+  membawa warning untuk verifikasi manual (mis. jalankan biner
+  `--version` dari dalam zip). Warning, bukan kegagalan: paket web
+  statis memang tidak selalu memuat string versi.
 
 Catatan: folder `release/` adalah output deployer — tambahkan ke
 `.gitignore` proyekmu bila tidak ingin artefak ikut ter-commit
@@ -96,13 +123,38 @@ shell):
 - Syarat: opsi plugin `allowPublish: true` (lihat Konsep gate), `gh`
   terinstall, tag valid `vX.Y.Z`, dan setiap artefak ada di dalam proyek.
 - `draft` default `true`.
-- `artifacts` default: semua `release/*.zip`. Kosongkan eksplisit
-  dengan memeriksa `dryRun` dulu bila tidak yakin.
+- `artifacts` eksplisit dipakai persis apa adanya. Tanpa `artifacts`,
+  default-nya HANYA zip yang cocok dengan tag ini
+  (`release/*-<versi>.zip`) — bukan seluruh isi folder `release/`,
+  yang menumpuk zip versi lama.
+- Tag harus sudah ada di remote origin sebelum release dibuat
+  (`git push origin <tag>` dulu). `gh release create --draft` untuk
+  tag yang belum ter-push menghasilkan draft yatim `untagged-…` di
+  GitHub; tool ini menolak dengan pesan yang menjelaskan itu.
+- Bila draft untuk tag ini sudah ada, panggilan berikutnya
+  mempromosikan draft yang sama (arsip diunggah ulang dengan
+  `--clobber`, lalu `--draft=false` bila `draft: false`) — bukan
+  membuat release kedua di sampingnya.
 - `notes` default digenerate dari daftar commit sejak tag sebelumnya
   (maks. 50 baris); `title` default sama dengan tag.
 - Balasan sukses: `{ok, released, draft, tag, url, artifacts}` —
   `released` hanya true bila bukan draft. Kegagalan `gh` dikembalikan
   sebagai pesan ringkas (3 baris terakhir output), bukan log mentah.
+
+### `deployer_ci_race` `{workflow?, branch?, wait?, timeoutMs?}` → `{ok, workflow, ref, run_id, url, status, conclusion, warnings, errors}`
+
+Jalur race detector dari mesin yang tidak mendukungnya secara lokal
+(mis. kernel VA 39-bit Termux/Android: TSan berhenti di
+`unsupported VMA range`). Tool ini me-dispatch workflow race repo di
+GitHub lewat `gh workflow run`, menunggu run baru selesai
+(`wait: false` untuk dispatch saja), dan melaporkan conclusion-nya
+plus baris `DATA RACE`/`FAIL` dari log gagal bila ada. Workflow
+dipilih dari nama/path yang mengandung `race`, atau tentukan lewat
+input `workflow`; bila tidak ada, errornya mendaftar workflow yang
+tersedia dan menyarankan menambahkan `.github/workflows/race.yml`
+dengan job `go test -race`. Branch default adalah branch aktif, dan
+commit lokal yang belum ter-push dilaporkan sebagai warning karena
+workflow berjalan dari ref remote.
 
 ### `deployer_smoke` `{url}` → `{ok, url, status, load_ms, checks}`
 
@@ -140,13 +192,16 @@ ikut terlaporkan — pindahkan dari folder induk atau abaikan barisnya.
 1. `deployer_check_release` — bereskan semua `fail` dulu (terutama
    pohon kerja kotor dan versi tidak konsisten).
 2. `deployer_version` — bump yang benar satu kali di semua manifest.
-3. Build seperti biasa (plugin builder: `builder_build_web` /
-   `builder_build_apk`), lalu `deployer_package` untuk artefak zip
-   (+ SHA256 dicatat di catatan rilis bila perlu).
-4. `deployer_github_release` dengan `dryRun: true` — baca rencananya.
-5. Panggilan yang sama tanpa `dryRun` → draft terbit. Tinjau draft di
-   GitHub, lalu publish manual di web (atau panggil dengan
-   `draft: false` bila memang sudah yakin).
+3. `deployer_package` — me-rebuild proyek lalu men-zip artefak
+   (+ SHA256 dicatat di catatan rilis bila perlu). Jangan men-zip
+   artefak basi: gate staleness akan menolaknya.
+4. Commit bump versi, buat tag anotasi, lalu
+   `deployer_github_release` dengan `dryRun: true` — baca rencananya
+   (artefak default harus hanya zip tag ini).
+5. Push branch + tag dulu (`git push origin main <tag>`), baru
+   panggilan nyata tanpa `dryRun` → draft terbit. Tinjau draft di
+   GitHub, lalu publish manual di web (atau panggil lagi dengan
+   `draft: false`, yang mempromosikan draft yang sama).
 6. `deployer_smoke` pada URL produksi; bila merah, `deployer_rollback`
    memberi rencana pemulihan ke tag sebelumnya.
 

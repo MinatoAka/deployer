@@ -22,9 +22,10 @@ sisi produksi artefak adalah plugin **builder**
 | `deployer_check_release` | Preflight tanpa mengubah apa pun: git repo, pohon kerja bersih, branch, konsistensi versi antar-manifest, tag belum dipakai, remote, artefak, gh. |
 | `deployer_version` | Bump patch/minor/major atau versi eksplisit, diterapkan seragam ke `package.json`, `package-lock.json`, `pyproject.toml`, `Cargo.toml`, dan file versi Go. |
 | `deployer_sync_deps` | Matriks versi fleet Go lokal: bandingkan tag terbaru tiap library lokal dengan `go.mod` semua consumer di folder induk, laporkan drift, naikkan require hanya dengan `confirm: true`. |
-| `deployer_package` | Zip direktori output web (`dist/` dst.) ke `release/<nama>-v<versi>.zip` + SHA256, jumlah file, ukuran. |
+| `deployer_package` | Rebuild proyek dulu (npm/pnpm/yarn/bun/Go terdeteksi otomatis), lalu zip direktori output (`dist/` dst.) ke `release/<nama>-v<versi>.zip` + SHA256. Artefak yang lebih tua dari file versi ditolak. |
 | `deployer_github_release` | Buat GitHub release via `gh` — **digate `allowPublish`**, draft secara default, `dryRun` untuk rencana saja. |
 | `deployer_smoke` | Verifikasi URL yang sudah ter-deploy: status HTTP, content-type, CSP, judul halaman, waktu muat. |
+| `deployer_ci_race` | Dispatch workflow race test di GitHub dan tunggu hasilnya — jalur race detector dari mesin yang tidak mendukungnya lokal (VA 39-bit). |
 | `deployer_rollback` | Rencana rollback ke tag sebelumnya — langkah konkret, tidak pernah dieksekusi diam-diam. |
 
 Desain gate-nya disengaja berlapis: plugin ini **default on**, tetapi
@@ -45,7 +46,7 @@ deployer/
 │   ├── index.ts               Registrasi plugin, 6 tool deployer_*
 │   ├── release.ts             Git/versi/packaging ZIP+SHA256/gh release/smoke/rollback
 │   └── http.ts                Fetch dengan timeout bersama
-├── test/deployer.test.ts      22 test (pure logic + wiring + hook auto on/off + git fixture + fleet sync)
+├── test/deployer.test.ts      34 test (pure logic + wiring + hook auto on/off + git/release fixture + fleet sync + ci race + rebuild package)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

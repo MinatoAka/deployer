@@ -6,7 +6,7 @@ import * as path from "node:path"
 import * as crypto from "node:crypto"
 import { execFileSync } from "node:child_process"
 import plugin, { detectDeployIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
-import { bumpVersion, detectVersionSources, packageDir, syncDeps, zipBuffer } from "../src/release.ts"
+import { bumpVersion, createGithubRelease, detectVersionSources, packageDir, syncDeps, zipBuffer } from "../src/release.ts"
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "deployer-test-"))
@@ -164,7 +164,7 @@ describe("auto on/off (context hook)", () => {
 })
 
 describe("wiring + gate publish", () => {
-  test("tujuh tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
+  test("delapan tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).allowPublish, false)
     assert.equal(resolveOptions({ allowPublish: true }).allowPublish, true)
@@ -173,6 +173,7 @@ describe("wiring + gate publish", () => {
       [...defs.keys()].sort(),
       [
         "deployer_check_release",
+        "deployer_ci_race",
         "deployer_github_release",
         "deployer_package",
         "deployer_rollback",
@@ -198,6 +199,118 @@ describe("wiring + gate publish", () => {
     assert.equal(out.tag, "v0.3.0")
     assert.equal(out.draft, true)
     assert.ok(out.plan.some((p: string) => p.includes("gh release create v0.3.0")))
+  })
+
+  test("artifact default dryRun hanya zip yang cocok dengan tag, bukan semua release/*.zip", async () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "release"), { recursive: true })
+    fs.writeFileSync(path.join(root, "release/dist-v0.2.0.zip"), "lama")
+    fs.writeFileSync(path.join(root, "release/dist-v0.3.0.zip"), "baru")
+    const { call } = await loadPlugin(root, { allowPublish: true })
+    const out = await call("deployer_github_release", { tag: "v0.3.0", dryRun: true })
+    assert.deepEqual(out.artifacts, ["release/dist-v0.3.0.zip"])
+  })
+
+  test("createGithubRelease: draft:false mempromosikan draft yang ada (upload + edit), bukan membuat baru", async () => {
+    const parent = tempRoot()
+    const bare = path.join(parent, "bare.git")
+    const root = path.join(parent, "repo")
+    fs.mkdirSync(root, { recursive: true })
+    const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" })
+    run(root, "init", "-b", "main")
+    run(root, "config", "user.email", "test@example.com")
+    run(root, "config", "user.name", "Test")
+    fs.writeFileSync(path.join(root, "README.md"), "halo\n")
+    fs.mkdirSync(path.join(root, "release"), { recursive: true })
+    fs.writeFileSync(path.join(root, "release/dist-v1.0.0.zip"), "zip")
+    run(root, "add", "-A")
+    run(root, "commit", "-m", "awal")
+    run(root, "tag", "v1.0.0")
+    execFileSync("git", ["init", "--bare", bare], { stdio: "pipe" })
+    run(root, "remote", "add", "origin", bare)
+    run(root, "push", "origin", "v1.0.0")
+
+    const binDir = path.join(parent, "fakebin")
+    const stateDir = path.join(parent, "ghstate")
+    fs.mkdirSync(binDir, { recursive: true })
+    fs.mkdirSync(stateDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(binDir, "gh"),
+      [
+        "#!/bin/sh",
+        `STATE="${stateDir}"`,
+        'case "$1 $2" in',
+        `  "release view") echo '{"tagName":"v1.0.0","isDraft":true,"url":"https://github.com/example/app/releases/1"}';;`,
+        `  "release upload") touch "$STATE/uploaded";;`,
+        `  "release edit") touch "$STATE/published";;`,
+        `  "release create") touch "$STATE/created"; echo "https://github.com/example/app/releases/2";;`,
+        "esac",
+        "exit 0",
+        "",
+      ].join("\n"),
+    )
+    fs.chmodSync(path.join(binDir, "gh"), 0o755)
+    const prevPath = process.env.PATH
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`
+    try {
+      const r = await createGithubRelease(root, { tag: "v1.0.0", draft: false, artifacts: ["release/dist-v1.0.0.zip"] })
+      assert.equal(r.ok, true, JSON.stringify(r))
+      if (r.ok) {
+        assert.equal(r.draft, false)
+        assert.equal(r.url, "https://github.com/example/app/releases/1")
+      }
+      assert.ok(fs.existsSync(path.join(stateDir, "uploaded")))
+      assert.ok(fs.existsSync(path.join(stateDir, "published")))
+      assert.ok(!fs.existsSync(path.join(stateDir, "created")))
+    } finally {
+      process.env.PATH = prevPath
+    }
+  })
+
+  test("createGithubRelease: tag belum ter-push ditolak sebelum gh create (cegah draft yatim)", async () => {
+    const parent = tempRoot()
+    const bare = path.join(parent, "bare.git")
+    const root = path.join(parent, "repo")
+    fs.mkdirSync(root, { recursive: true })
+    const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" })
+    run(root, "init", "-b", "main")
+    run(root, "config", "user.email", "test@example.com")
+    run(root, "config", "user.name", "Test")
+    fs.writeFileSync(path.join(root, "README.md"), "halo\n")
+    run(root, "add", "-A")
+    run(root, "commit", "-m", "awal")
+    run(root, "tag", "v2.0.0")
+    execFileSync("git", ["init", "--bare", bare], { stdio: "pipe" })
+    run(root, "remote", "add", "origin", bare)
+
+    const binDir = path.join(parent, "fakebin")
+    const stateDir = path.join(parent, "ghstate")
+    fs.mkdirSync(binDir, { recursive: true })
+    fs.mkdirSync(stateDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(binDir, "gh"),
+      [
+        "#!/bin/sh",
+        `STATE="${stateDir}"`,
+        'case "$1 $2" in',
+        `  "release view") echo "release not found" >&2; exit 1;;`,
+        `  "release create") touch "$STATE/created";;`,
+        "esac",
+        "exit 0",
+        "",
+      ].join("\n"),
+    )
+    fs.chmodSync(path.join(binDir, "gh"), 0o755)
+    const prevPath = process.env.PATH
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`
+    try {
+      const r = await createGithubRelease(root, { tag: "v2.0.0", draft: true, artifacts: [] })
+      assert.equal(r.ok, false, JSON.stringify(r))
+      if (!r.ok) assert.match(r.error, /belum ada di remote/)
+      assert.ok(!fs.existsSync(path.join(stateDir, "created")))
+    } finally {
+      process.env.PATH = prevPath
+    }
   })
 })
 
@@ -253,6 +366,38 @@ describe("version bump", () => {
     assert.match(fs.readFileSync(verFile, "utf8"), /Version = "0\.1\.0"/)
   })
 
+  test("sumber divergen: bump berbasis versi tertinggi, tidak men-downgrade diam-diam", () => {
+    const root = tempRoot()
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "x", version: "0.1.0" }))
+    fs.mkdirSync(path.join(root, "internal/version"), { recursive: true })
+    const verFile = path.join(root, "internal/version/version.go")
+    fs.writeFileSync(verFile, 'package version\n\nconst Version = "9.9.9"\n')
+    const r = bumpVersion(root, { bump: "minor" })
+    assert.equal(r.ok, true, JSON.stringify(r))
+    if (r.ok) assert.equal(r.version, "9.10.0")
+    assert.match(fs.readFileSync(verFile, "utf8"), /Version = "9\.10\.0"/)
+    assert.match(fs.readFileSync(path.join(root, "package.json"), "utf8"), /9\.10\.0/)
+  })
+
+  test("komentar Version diabaikan; graduasi prerelease tanpa allowDowngrade boleh", () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "internal/version"), { recursive: true })
+    const verFile = path.join(root, "internal/version/version.go")
+    fs.writeFileSync(verFile, 'package version\n\n// riwayat: Version = "0.0.1"\nconst Version = "1.2.3"\n')
+    assert.deepEqual(detectVersionSources(root), [{ file: "internal/version/version.go", version: "1.2.3" }])
+    const r = bumpVersion(root, { bump: "patch" })
+    assert.equal(r.ok, true, JSON.stringify(r))
+    const text = fs.readFileSync(verFile, "utf8")
+    assert.match(text, /const Version = "1\.2\.4"/)
+    assert.match(text, /\/\/ riwayat: Version = "0\.0\.1"/)
+
+    const root2 = tempRoot()
+    fs.writeFileSync(path.join(root2, "package.json"), JSON.stringify({ name: "x", version: "0.1.1-beta" }))
+    const grad = bumpVersion(root2, { to: "v0.1.1" })
+    assert.equal(grad.ok, true, JSON.stringify(grad))
+    if (grad.ok) assert.equal(grad.version, "0.1.1")
+  })
+
   test("tanpa sumber versi: gagal jujur", () => {
     assert.equal(bumpVersion(tempRoot(), {}).ok, false)
   })
@@ -292,10 +437,12 @@ describe("check_release + rollback (git fixture)", () => {
 describe("package", () => {
   test("zip dist terdeteksi, SHA256 cocok dengan isi file, jumlah file benar", async () => {
     const root = tempRoot()
-    fs.mkdirSync(path.join(root, "dist/assets"), { recursive: true })
-    fs.writeFileSync(path.join(root, "dist/index.html"), "<h1>halo</h1>")
-    fs.writeFileSync(path.join(root, "dist/assets/a.js"), "console.log(1)")
+    // package.json ditulis SEBELUM artefak: gate staleness menolak zip
+    // yang lebih tua dari file versi, jadi urutan fixture harus wajar.
     fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "x", version: "1.2.3" }))
+    fs.mkdirSync(path.join(root, "dist/assets"), { recursive: true })
+    fs.writeFileSync(path.join(root, "dist/index.html"), "<h1>halo</h1> 1.2.3")
+    fs.writeFileSync(path.join(root, "dist/assets/a.js"), "console.log(1)")
     const { call } = await loadPlugin(root)
     const out = await call("deployer_package", {})
     assert.equal(out.ok, true, JSON.stringify(out))
@@ -312,6 +459,77 @@ describe("package", () => {
     const z = zipBuffer([])
     assert.equal(z.length, 22)
     assert.equal(z.readUInt32LE(0), 0x06054b50)
+  })
+
+  test("package me-rebuild dulu secara default: dist basi diganti build segar", async () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "dist"), { recursive: true })
+    fs.writeFileSync(path.join(root, "dist/index.html"), "BASI")
+    fs.writeFileSync(path.join(root, "build.js"), 'require("fs").writeFileSync("dist/index.html", "SEGAR")\n')
+    fs.writeFileSync(
+      path.join(root, "package.json"),
+      JSON.stringify({ name: "x", version: "1.2.3", scripts: { build: "node build.js" } }),
+    )
+    const { call } = await loadPlugin(root)
+    const out = await call("deployer_package", {})
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.equal(out.rebuilt, true)
+    assert.equal(fs.readFileSync(path.join(root, "dist/index.html"), "utf8"), "SEGAR")
+  })
+
+  test("package rebuild:false men-zip apa adanya; build gagal menggagalkan package", async () => {
+    const root = tempRoot()
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "x", version: "1.2.3", scripts: { build: "node -e process.exit(3)" } }))
+    fs.mkdirSync(path.join(root, "dist"), { recursive: true })
+    fs.writeFileSync(path.join(root, "dist/index.html"), "APA_ADANYA 1.2.3")
+    const { call } = await loadPlugin(root)
+    const skip = await call("deployer_package", { rebuild: false })
+    assert.equal(skip.ok, true, JSON.stringify(skip))
+    assert.equal(skip.rebuilt, false)
+    assert.ok(skip.warnings.some((w: string) => w.includes("rebuild dilewati")))
+    const fail = await call("deployer_package", {})
+    assert.equal(fail.ok, false)
+    assert.match(fail.error, /build gagal/)
+  })
+
+  test("proyek Go: package auto-deteksi cmd/*/main.go dan me-rebuild biner dist", async () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "internal/version"), { recursive: true })
+    fs.mkdirSync(path.join(root, "cmd/chronosprem"), { recursive: true })
+    fs.mkdirSync(path.join(root, "dist"), { recursive: true })
+    fs.writeFileSync(path.join(root, "go.mod"), "module example.com/chronosprem\n\ngo 1.22\n")
+    fs.writeFileSync(path.join(root, "internal/version/version.go"), 'package version\n\nconst Version = "0.5.0"\n')
+    fs.writeFileSync(
+      path.join(root, "cmd/chronosprem/main.go"),
+      'package main\n\nimport (\n\t"fmt"\n\tver "example.com/chronosprem/internal/version"\n)\n\nfunc main() { fmt.Println(ver.Version) }\n',
+    )
+    fs.writeFileSync(path.join(root, "dist/chronosprem"), "BASI-0.4.0")
+    const { call } = await loadPlugin(root)
+    const out = await call("deployer_package", {})
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.equal(out.rebuilt, true)
+    const bin = fs.readFileSync(path.join(root, "dist/chronosprem"))
+    assert.ok(!bin.includes(Buffer.from("BASI-0.4.0")))
+    assert.ok(bin.includes(Buffer.from("0.5.0")), "biner hasil rebuild harus memuat string versi proyek")
+    // Cross-compile default: android/arm64 + linux/amd64 statis ikut terbuild
+    for (const suffix of ["chronosprem-android-arm64", "chronosprem-linux-amd64"]) {
+      const cross = fs.readFileSync(path.join(root, "dist", suffix))
+      assert.ok(cross.length > 10000, `${suffix} harus biner ELF asli`)
+      assert.ok(cross.includes(Buffer.from("0.5.0")), `${suffix} harus memuat string versi`)
+    }
+  })
+
+  test("artefak lebih tua dari file versi: ditolak dengan pesan build dulu (rebuild:false)", async () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "dist"), { recursive: true })
+    fs.writeFileSync(path.join(root, "dist/index.html"), "lama")
+    const past = new Date(Date.now() - 60000)
+    fs.utimesSync(path.join(root, "dist/index.html"), past, past)
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "x", version: "1.2.3" }))
+    const { call } = await loadPlugin(root)
+    const out = await call("deployer_package", { rebuild: false })
+    assert.equal(out.ok, false, JSON.stringify(out))
+    assert.match(out.error, /lebih tua dari file versi/)
   })
 
   test("package tanpa direktori artefak: gagal jujur", async () => {
@@ -389,7 +607,9 @@ describe("sync_deps: matriks versi fleet Go", () => {
     assert.equal(r.ok, true)
     if (r.ok) {
       assert.deepEqual(r.libraries, [{ module: "example.com/liba", project: "lib-a", latest: "0.2.0", tag: "v0.2.0" }])
-      assert.deepEqual(r.outdated, [{ consumer: "app", module: "example.com/liba", required: "v0.1.0", latest: "0.2.0" }])
+      assert.deepEqual(r.outdated, [
+        { consumer: "app", module: "example.com/liba", required: "v0.1.0", latest: "0.2.0", replaced_local: true },
+      ])
       assert.deepEqual(r.updated, [])
     }
     assert.match(fs.readFileSync(path.join(parent, "app/go.mod"), "utf8"), /liba v0\.1\.0/)
@@ -432,6 +652,102 @@ describe("sync_deps: matriks versi fleet Go", () => {
     if (r.ok) {
       assert.ok(r.libraries.some((l) => l.module === "example.com/multi/ai" && l.latest === "0.2.0"), JSON.stringify(r.libraries))
       assert.ok(r.outdated.some((o) => o.module === "example.com/multi/ai" && o.consumer === "app"))
+    }
+  })
+})
+
+describe("ci_race: dispatch workflow race via gh palsu", () => {
+  function repoFixture(): string {
+    const root = tempRoot()
+    const run = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "pipe" })
+    run("init", "-b", "main")
+    run("config", "user.email", "test@example.com")
+    run("config", "user.name", "Test")
+    fs.writeFileSync(path.join(root, "go.mod"), "module example.com/app\n\ngo 1.22\n")
+    run("add", "-A")
+    run("commit", "-m", "awal")
+    run("remote", "add", "origin", "https://github.com/example/app.git")
+    return root
+  }
+
+  function fakeGh(root: string, mode: "race" | "noworkflow" | "race-pending"): string {
+    const binDir = path.join(root, "fakebin")
+    fs.mkdirSync(binDir, { recursive: true })
+    const stateDir = path.join(root, "ghstate")
+    fs.mkdirSync(stateDir, { recursive: true })
+    const listJson =
+      mode === "noworkflow"
+        ? '[{"name":"Go","path":".github/workflows/go.yml"}]'
+        : '[{"name":"Go","path":".github/workflows/go.yml"},{"name":"Race","path":".github/workflows/race.yml"}]'
+    const freshRun =
+      mode === "race-pending"
+        ? '{"databaseId":222,"status":"in_progress","conclusion":null,"url":"https://github.com/example/app/actions/runs/222"}'
+        : '{"databaseId":222,"status":"completed","conclusion":"success","url":"https://github.com/example/app/actions/runs/222"}'
+    fs.writeFileSync(
+      path.join(binDir, "gh"),
+      [
+        "#!/bin/sh",
+        `STATE="${stateDir}"`,
+        'case "$1 $2" in',
+        `  "workflow list") echo '${listJson}';;`,
+        '  "workflow run") touch "$STATE/dispatched";;',
+        `  "run list") if [ -f "$STATE/dispatched" ]; then echo '[${freshRun}]'; else echo '[{"databaseId":111,"status":"completed","conclusion":"success","url":"https://github.com/example/app/actions/runs/111"}]'; fi;;`,
+        '  "run view") echo "WARNING: DATA RACE"; echo "--- FAIL: TestX";;',
+        "esac",
+        "exit 0",
+        "",
+      ].join("\n"),
+    )
+    fs.chmodSync(path.join(binDir, "gh"), 0o755)
+    return binDir
+  }
+
+  test("dispatch + tunggu run baru selesai sukses", async () => {
+    const root = repoFixture()
+    const binDir = fakeGh(root, "race")
+    const prevPath = process.env.PATH
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`
+    try {
+      const { call } = await loadPlugin(root)
+      const out = await call("deployer_ci_race", {})
+      assert.equal(out.ok, true, JSON.stringify(out))
+      assert.equal(out.workflow, ".github/workflows/race.yml")
+      assert.equal(out.run_id, 222)
+      assert.equal(out.conclusion, "success")
+    } finally {
+      process.env.PATH = prevPath
+    }
+  })
+
+  test("wait:false pada run yang masih berjalan: dispatch sukses, bukan gagal", async () => {
+    const root = repoFixture()
+    const binDir = fakeGh(root, "race-pending")
+    const prevPath = process.env.PATH
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`
+    try {
+      const { call } = await loadPlugin(root)
+      const out = await call("deployer_ci_race", { wait: false })
+      assert.equal(out.ok, true, JSON.stringify(out))
+      assert.equal(out.run_id, 222)
+      assert.equal(out.status, "in_progress")
+      assert.deepEqual(out.errors, [])
+    } finally {
+      process.env.PATH = prevPath
+    }
+  })
+
+  test("workflow race tidak ada: error berisi panduan workflow yang tersedia", async () => {
+    const root = repoFixture()
+    const binDir = fakeGh(root, "noworkflow")
+    const prevPath = process.env.PATH
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`
+    try {
+      const { call } = await loadPlugin(root)
+      const out = await call("deployer_ci_race", {})
+      assert.equal(out.ok, false)
+      assert.match(out.error, /race\.yml|workflow race tidak ditemukan/)
+    } finally {
+      process.env.PATH = prevPath
     }
   })
 })

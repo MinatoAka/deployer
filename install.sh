@@ -74,9 +74,16 @@ fi
 # Installer memasang ke direktori plugins yang otomatis ditemukan; bila
 # plugin yang sama juga terdaftar lewat entri config, hook-nya jalan dobel.
 if [ "$FORCE" != 1 ]; then
-  for cfg in "$CONFIG_HOME/opencode/opencode.json" "$CONFIG_HOME/opencode/opencode.jsonc"; do
+  for cfg in "$CONFIG_HOME/opencode/opencode.json" "$CONFIG_HOME/opencode/opencode.jsonc" "./opencode.json" "./opencode.jsonc"; do
     [ -f "$cfg" ] || continue
-    if grep -Eq "\"(/[^\"]*/)?deployer\"|\"opencode-deployer\"|\"$DEST\"" "$cfg"; then
+    # Pola diperluas menangkap bentuk entri umum; DEST dicek sebagai
+    # string tetap agar path berisi metakarakter regex aman.
+    guard_rc=0
+    grep -Eq "\"([^\"]*/)?(opencode-)?deployer(@[^\"]*)?\"|\"[^\"]*/deployer/" "$cfg" || guard_rc=$?
+    if [ "$guard_rc" -gt 1 ]; then
+      die "gagal memeriksa $cfg (grep exit $guard_rc) — instalasi dibatalkan demi keamanan"
+    fi
+    if [ "$guard_rc" -eq 0 ] || grep -Fq "\"$DEST\"" "$cfg"; then
       die "plugin ini sudah terdaftar di $cfg — installer di $DEST akan membuat registrasi ganda (hook dobel). Hapus entri config itu dulu bila mau pindah ke installer, atau update clone yang sudah ada dengan git pull. Pakai --force hanya bila kamu yakin tidak akan dobel."
     fi
   done
