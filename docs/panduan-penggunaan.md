@@ -144,6 +144,36 @@ shell):
   `released` hanya true bila bukan draft. Kegagalan `gh` dikembalikan
   sebagai pesan ringkas (3 baris terakhir output), bukan log mentah.
 
+### `deployer_release` `{tag?, title?, notes?, draft?, dir?, command?, targets?, waitCi?, ciTimeoutMs?, dryRun?}` → `{ok, stage, tag, url, artifact, sha256, ci_main, ci_tag, warnings}`
+
+Rilis penuh satu panggilan dengan gate berurutan, untuk rilis yang
+kalau dikerjakan manual adalah sekitar sembilan langkah:
+
+1. `check_release` harus pass (tree bersih, versi konsisten, tag
+   belum ada, dst.) — gagal di sini menghentikan semuanya.
+2. Rebuild + package seperti `deployer_package`; khusus proyek Go,
+   string versi wajib ditemukan di isi paket (gate, bukan sekadar
+   warning) agar jebakan zip basi tidak lolos.
+3. Push branch aktif + push tag (tag anotasi dibuat bila belum ada;
+   tag yang sudah ada di commit lain ditolak).
+4. Tunggu run CI branch untuk HEAD yang sama sampai hijau
+   (`waitCi: false` melewati kedua penungguan CI).
+5. Publish dengan artefak hasil package **ini saja** — tunduk pada
+   gate `allowPublish` yang sama seperti `github_release`
+   (`dryRun` selalu boleh), draft secara default.
+6. Verifikasi daftar aset release hanya berisi artefak rilis ini;
+   draft yatim (`untagged-…`) yang masih ada dilaporkan sebagai
+   warning.
+7. Tunggu run CI tag untuk commit yang sama sampai hijau.
+
+Hasilnya satu ringkasan: `stage` terakhir/gagal (`package`, `push`,
+`ci_main`, `publish`, `verify_assets`, `ci_tag`, `done`), URL
+rilis, artefak + SHA256, dan status kedua CI. Kegagalan setelah
+publish (mis. CI tag merah) tetap melaporkan URL rilis apa adanya.
+Bump versi + commit tetap langkah pemanggil sebelum memanggil tool
+ini (check_release menuntut tree bersih). `dryRun: true`
+mengembalikan rencana tahap tanpa mengeksekusi apa pun.
+
 ### `deployer_ci_race` `{workflow?, branch?, wait?, timeoutMs?}` → `{ok, workflow, ref, run_id, url, status, conclusion, warnings, errors}`
 
 Jalur race detector dari mesin yang tidak mendukungnya secara lokal

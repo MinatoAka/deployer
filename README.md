@@ -26,6 +26,7 @@ sisi produksi artefak adalah plugin **builder**
 | `deployer_github_release` | Buat GitHub release via `gh` — **digate `allowPublish`**, draft secara default, `dryRun` untuk rencana saja. |
 | `deployer_smoke` | Verifikasi URL yang sudah ter-deploy: status HTTP, content-type, CSP, judul halaman, waktu muat. |
 | `deployer_ci_race` | Dispatch workflow race test di GitHub dan tunggu hasilnya — jalur race detector dari mesin yang tidak mendukungnya lokal (VA 39-bit). |
+| `deployer_release` | Rilis penuh one-shot dengan gate berurutan: check → package terverifikasi → push+tag → CI main hijau → publish → verifikasi aset → CI tag. Digate `allowPublish`, `dryRun` untuk rencana. |
 | `deployer_rollback` | Rencana rollback ke tag sebelumnya — langkah konkret, tidak pernah dieksekusi diam-diam. |
 
 Desain gate-nya disengaja berlapis: plugin ini **default on**, tetapi
@@ -46,7 +47,7 @@ deployer/
 │   ├── index.ts               Registrasi plugin, 6 tool deployer_*
 │   ├── release.ts             Git/versi/packaging ZIP+SHA256/gh release/smoke/rollback
 │   └── http.ts                Fetch dengan timeout bersama
-├── test/deployer.test.ts      34 test (pure logic + wiring + hook auto on/off + git/release fixture + fleet sync + ci race + rebuild package)
+├── test/deployer.test.ts      37 test (pure logic + wiring + hook auto on/off + git/release fixture + fleet sync + ci race + rebuild package + orkestrasi rilis)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

@@ -6,7 +6,7 @@ import * as path from "node:path"
 import * as crypto from "node:crypto"
 import { execFileSync } from "node:child_process"
 import plugin, { detectDeployIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
-import { bumpVersion, createGithubRelease, detectVersionSources, packageDir, syncDeps, zipBuffer } from "../src/release.ts"
+import { bumpVersion, createGithubRelease, detectVersionSources, orchestrateRelease, packageDir, syncDeps, zipBuffer } from "../src/release.ts"
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "deployer-test-"))
@@ -164,7 +164,7 @@ describe("auto on/off (context hook)", () => {
 })
 
 describe("wiring + gate publish", () => {
-  test("delapan tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
+  test("sembilan tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).allowPublish, false)
     assert.equal(resolveOptions({ allowPublish: true }).allowPublish, true)
@@ -176,6 +176,7 @@ describe("wiring + gate publish", () => {
         "deployer_ci_race",
         "deployer_github_release",
         "deployer_package",
+        "deployer_release",
         "deployer_rollback",
         "deployer_smoke",
         "deployer_sync_deps",
@@ -750,5 +751,112 @@ describe("ci_race: dispatch workflow race via gh palsu", () => {
     } finally {
       process.env.PATH = prevPath
     }
+  })
+})
+
+describe("release one-shot: orkestrasi dengan gate", () => {
+  function releaseFixture(): { parent: string; root: string; bare: string; sha: string } {
+    const parent = tempRoot()
+    const bare = path.join(parent, "bare.git")
+    const root = path.join(parent, "repo")
+    fs.mkdirSync(path.join(root, "internal/version"), { recursive: true })
+    fs.mkdirSync(path.join(root, "cmd/app"), { recursive: true })
+    const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" })
+    run(root, "init", "-b", "main")
+    run(root, "config", "user.email", "test@example.com")
+    run(root, "config", "user.name", "Test")
+    fs.writeFileSync(path.join(root, "go.mod"), "module example.com/app\n\ngo 1.22\n")
+    fs.writeFileSync(path.join(root, "internal/version/version.go"), 'package version\n\nconst Version = "0.1.0"\n')
+    fs.writeFileSync(
+      path.join(root, "cmd/app/main.go"),
+      'package main\n\nimport (\n\t"fmt"\n\tver "example.com/app/internal/version"\n)\n\nfunc main() { fmt.Println(ver.Version) }\n',
+    )
+    run(root, "add", "-A")
+    run(root, "commit", "-m", "awal")
+    const sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim()
+    execFileSync("git", ["init", "--bare", bare], { stdio: "pipe" })
+    run(root, "remote", "add", "origin", bare)
+    return { parent, root, bare, sha }
+  }
+
+  function fakeGhRelease(parent: string, sha: string): { binDir: string; stateDir: string } {
+    const binDir = path.join(parent, "fakebin")
+    const stateDir = path.join(parent, "ghstate")
+    fs.mkdirSync(binDir, { recursive: true })
+    fs.mkdirSync(stateDir, { recursive: true })
+    const runs = JSON.stringify([
+      { databaseId: 1, status: "completed", conclusion: "success", url: "https://example.com/runs/1", headSha: sha, headBranch: "main" },
+      { databaseId: 2, status: "completed", conclusion: "success", url: "https://example.com/runs/2", headSha: sha, headBranch: "v0.1.0" },
+    ])
+    fs.writeFileSync(
+      path.join(binDir, "gh"),
+      [
+        "#!/bin/sh",
+        `STATE="${stateDir}"`,
+        'case "$*" in',
+        `  *"run list"*) echo '${runs}';;`,
+        `  *"release view"*"assets"*) echo '{"assets":[{"name":"dist-v0.1.0.zip"}],"url":"https://github.com/example/app/releases/tag/v0.1.0"}';;`,
+        `  *"release view"*) echo "release not found" >&2; exit 1;;`,
+        `  *"release list"*) echo '[]';;`,
+        `  *"release create"*) touch "$STATE/created"; echo "https://github.com/example/app/releases/tag/v0.1.0";;`,
+        "esac",
+        "exit 0",
+        "",
+      ].join("\n"),
+    )
+    fs.chmodSync(path.join(binDir, "gh"), 0o755)
+    return { binDir, stateDir }
+  }
+
+  test("happy path: check→package→push+tag→CI main→publish→verify→CI tag dalam satu panggilan", async () => {
+    const { parent, root, bare, sha } = releaseFixture()
+    const { binDir, stateDir } = fakeGhRelease(parent, sha)
+    const prevPath = process.env.PATH
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`
+    try {
+      const r = await orchestrateRelease(root, {})
+      assert.equal(r.ok, true, JSON.stringify(r))
+      assert.equal(r.stage, "done")
+      assert.equal(r.tag, "v0.1.0")
+      assert.equal(r.artifact, "release/dist-v0.1.0.zip")
+      assert.match(r.sha256 ?? "", /^[0-9a-f]{64}$/)
+      assert.equal(r.ci_main, "success")
+      assert.equal(r.ci_tag, "success")
+      assert.equal(r.url, "https://github.com/example/app/releases/tag/v0.1.0")
+      assert.ok(fs.existsSync(path.join(stateDir, "created")))
+      const bareTag = execFileSync("git", ["--git-dir", bare, "rev-list", "-n", "1", "v0.1.0"], { encoding: "utf8" }).trim()
+      assert.equal(bareTag, sha)
+    } finally {
+      process.env.PATH = prevPath
+    }
+  })
+
+  test("gate check_release gagal (tree kotor): berhenti sebelum package/push/publish", async () => {
+    const { parent, root } = releaseFixture()
+    const { binDir, stateDir } = fakeGhRelease(parent, "0".repeat(40))
+    fs.writeFileSync(path.join(root, "kotor.txt"), "belum commit\n")
+    const prevPath = process.env.PATH
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`
+    try {
+      const r = await orchestrateRelease(root, {})
+      assert.equal(r.ok, false)
+      assert.equal(r.stage, "check_release")
+      assert.ok(!fs.existsSync(path.join(stateDir, "created")))
+      const tags = execFileSync("git", ["tag", "--list"], { cwd: root, encoding: "utf8" }).trim()
+      assert.equal(tags, "")
+    } finally {
+      process.env.PATH = prevPath
+    }
+  })
+
+  test("dryRun: rencana tahap tanpa eksekusi apa pun", async () => {
+    const { root } = releaseFixture()
+    const r = await orchestrateRelease(root, { dryRun: true })
+    assert.equal(r.ok, true, JSON.stringify(r))
+    assert.equal(r.stage, "plan")
+    assert.equal(r.tag, "v0.1.0")
+    assert.ok((r.plan ?? []).some((p) => p.includes("check_release")))
+    const tags = execFileSync("git", ["tag", "--list"], { cwd: root, encoding: "utf8" }).trim()
+    assert.equal(tags, "")
   })
 })

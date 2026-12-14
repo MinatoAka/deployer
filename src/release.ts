@@ -1431,6 +1431,295 @@ export async function createGithubRelease(
   return { ok: true, tag, draft: opts.draft, url, artifacts: opts.artifacts }
 }
 
+// --- release one-shot: orkestrasi baku dengan gate berurutan ------------------
+
+export interface OrchestrateOptions {
+  tag?: string
+  title?: string
+  notes?: string
+  draft?: boolean
+  dir?: string
+  command?: string[]
+  targets?: string[]
+  waitCi?: boolean
+  ciTimeoutMs?: number
+  dryRun?: boolean
+  signal?: AbortSignal
+}
+
+export interface OrchestrateResult {
+  ok: boolean
+  stage: string
+  tag: string
+  url?: string
+  artifact?: string
+  sha256?: string
+  ci_main?: string
+  ci_tag?: string
+  warnings: string[]
+  plan?: string[]
+  error?: string
+}
+
+/**
+ * Satu panggilan rilis penuh dengan gate berurutan:
+ * check_release → rebuild+package (versi biner diverifikasi) →
+ * push branch + tag → tunggu CI main → publish → verifikasi aset →
+ * tunggu CI tag. Kegagalan di gate mana pun menghentikan alur pada
+ * tahap itu dan menyebutkannya di `stage` — tidak ada publish
+ * setengah jalan. Working tree harus bersih (gate check_release):
+ * bump versi + commit adalah langkah pemanggil sebelum ini.
+ */
+export async function orchestrateRelease(root: string, opts: OrchestrateOptions = {}): Promise<OrchestrateResult> {
+  const warnings: string[] = []
+  const fail = (stage: string, error: string, extra: Partial<OrchestrateResult> = {}): OrchestrateResult => ({
+    ok: false,
+    stage,
+    tag: extra.tag ?? "",
+    warnings,
+    ...extra,
+    error,
+  })
+
+  const versionSource = detectVersionSources(root).find((s) => s.file === "package.json") ?? detectVersionSources(root)[0]
+  const tag = normalizeTag((opts.tag ?? "").trim() || (versionSource ? versionSource.version.replace(/^v/i, "") : ""))
+  if (!/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(tag)) {
+    return fail("check_release", `tag tidak bisa ditentukan — beri input tag eksplisit (mis. v1.2.3)`)
+  }
+
+  if (opts.dryRun) {
+    return {
+      ok: true,
+      stage: "plan",
+      tag,
+      warnings,
+      plan: [
+        `deployer_check_release (wajib pass)`,
+        `rebuild + deployer_package -> verifikasi string versi ada di isi paket`,
+        `git push origin <branch> + git push origin ${tag} (tag dibuat bila belum ada)`,
+        `tunggu CI push branch hijau (headSha = HEAD)`,
+        `github_release ${tag} ${opts.draft === false ? "(publish langsung)" : "(draft)"} dengan artefak hasil package`,
+        `verifikasi daftar aset release hanya berisi artefak rilis ini; laporkan draft yatim`,
+        `tunggu CI tag hijau (headSha = commit tag)`,
+      ],
+    }
+  }
+
+  // 1) Gate check_release.
+  const check = await checkRelease(root, opts.signal)
+  if (!check.ok) {
+    const failed = check.checks.filter((c) => c.status === "fail").map((c) => `${c.name}: ${c.message}`)
+    return fail("check_release", `gate check_release gagal: ${failed.join("; ")}`, { tag })
+  }
+
+  // 2) Rebuild + package + verifikasi versi isi.
+  const version = tag.replace(/^v/, "")
+  const rb = await rebuildProject(root, { command: opts.command, targets: opts.targets, signal: opts.signal })
+  if (!rb.ok) return fail("package", rb.error, { tag })
+  if (rb.warning) warnings.push(rb.warning)
+  const pkg = packageDir(root, opts.dir)
+  if (!pkg.ok) return fail("package", pkg.error, { tag })
+  warnings.push(...pkg.warnings)
+  const isGoProject = fs.existsSync(path.join(root, "go.mod"))
+  if (isGoProject && pkg.warnings.some((w) => w.includes("string versi"))) {
+    return fail(
+      "package",
+      `string versi ${version} tidak ditemukan di biner hasil rebuild — isi paket tidak terverifikasi sebagai versi ini, rilis dihentikan`,
+      { tag, artifact: pkg.artifact, sha256: pkg.sha256 },
+    )
+  }
+
+  // 3) Push branch + tag.
+  const branchRun = await git(root, ["branch", "--show-current"], opts.signal)
+  const branch = branchRun.output.trim()
+  if (!branch || branch === "HEAD") return fail("push", "branch tidak terdeteksi (detached HEAD) — rilis dari branch", { tag })
+  const headRun = await git(root, ["rev-parse", "HEAD"], opts.signal)
+  const headSha = headRun.output.trim()
+  if (!headSha) return fail("push", "tidak bisa membaca HEAD", { tag })
+  const tagCommit = await git(root, ["rev-list", "-n", "1", tag], opts.signal)
+  if (tagCommit.code !== 0) {
+    const made = await git(root, ["tag", "-a", tag, "-m", `Rilis ${tag}`], opts.signal)
+    if (made.code !== 0) return fail("push", `gagal membuat tag ${tag}`, { tag, artifact: pkg.artifact, sha256: pkg.sha256 })
+  } else if (tagCommit.output.trim() !== headSha) {
+    return fail("push", `tag ${tag} sudah ada di commit lain (${tagCommit.output.trim().slice(0, 7)}) bukan HEAD (${headSha.slice(0, 7)})`, {
+      tag,
+      artifact: pkg.artifact,
+      sha256: pkg.sha256,
+    })
+  }
+  const gitPush = (ref: string) =>
+    runCapture({ program: "git", args: ["push", "origin", ref], cwd: root, timeoutMs: 180000, signal: opts.signal })
+  const pushBranch = await gitPush(branch)
+  if (pushBranch.spawnError || pushBranch.code !== 0) {
+    return fail("push", `git push origin ${branch} gagal${pushBranch.spawnError ? ` (${pushBranch.spawnError})` : ""}`, {
+      tag,
+      artifact: pkg.artifact,
+      sha256: pkg.sha256,
+    })
+  }
+  const pushTag = await gitPush(tag)
+  if (pushTag.spawnError || pushTag.code !== 0) {
+    return fail("push", `git push origin ${tag} gagal${pushTag.spawnError ? ` (${pushTag.spawnError})` : ""}`, {
+      tag,
+      artifact: pkg.artifact,
+      sha256: pkg.sha256,
+    })
+  }
+
+  const result: OrchestrateResult = {
+    ok: false,
+    stage: "ci_main",
+    tag,
+    artifact: pkg.artifact,
+    sha256: pkg.sha256,
+    warnings,
+  }
+
+  const waitCi = async (
+    label: string,
+    sha: string,
+    headBranch: string,
+  ): Promise<{ conclusion: string; url?: string } | { error: string }> => {
+    const ghPath = findExecutable("gh")
+    if (!ghPath) return { error: `${label}: gh tidak ditemukan di PATH` }
+    const timeoutMs = Math.min(1800000, Math.max(10000, opts.ciTimeoutMs ?? 600000))
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+      const r = await runCapture({
+        program: ghPath,
+        args: ["run", "list", "--limit", "20", "--json", "databaseId,status,conclusion,url,headSha,headBranch"],
+        cwd: root,
+        timeoutMs: 30000,
+        signal: opts.signal,
+      })
+      if (r.code === 0 && !r.spawnError) {
+        try {
+          const runs = JSON.parse(r.output) as any[]
+          const run = runs.find((x) => x.headSha === sha && x.headBranch === headBranch)
+          if (run?.status === "completed") {
+            return { conclusion: String(run.conclusion ?? "unknown"), url: typeof run.url === "string" ? run.url : undefined }
+          }
+        } catch {}
+      }
+      if (opts.signal?.aborted) return { error: `${label}: dibatalkan` }
+      if (Date.now() >= deadline) return { error: `${label}: timeout ${timeoutMs}ms menunggu run CI untuk ${sha.slice(0, 7)}` }
+      await new Promise((res) => setTimeout(res, 10000))
+    }
+  }
+
+  // 4) Tunggu CI main sebelum publish.
+  if (opts.waitCi !== false) {
+    const ci = await waitCi("CI main", headSha, branch)
+    if ("error" in ci) return fail("ci_main", ci.error, { tag, artifact: pkg.artifact, sha256: pkg.sha256 })
+    result.ci_main = ci.conclusion
+    if (ci.conclusion !== "success") {
+      return fail("ci_main", `CI main selesai dengan conclusion ${ci.conclusion} — publish dibatalkan`, {
+        tag,
+        artifact: pkg.artifact,
+        sha256: pkg.sha256,
+        ci_main: ci.conclusion,
+      })
+    }
+  }
+
+  // 5) Publish (atau draft) dengan artefak hasil package ini saja.
+  result.stage = "publish"
+  const rel = await createGithubRelease(root, {
+    tag,
+    title: opts.title,
+    notes: opts.notes,
+    draft: opts.draft ?? true,
+    artifacts: [pkg.artifact],
+    signal: opts.signal,
+  })
+  if (!rel.ok) return fail("publish", rel.error, { tag, artifact: pkg.artifact, sha256: pkg.sha256, ci_main: result.ci_main })
+  result.url = rel.url
+
+  // 6) Verifikasi aset: hanya artefak rilis ini; draft yatim dilaporkan.
+  result.stage = "verify_assets"
+  const ghPath = findExecutable("gh")
+  if (ghPath) {
+    const view = await runCapture({
+      program: ghPath,
+      args: ["release", "view", tag, "--json", "assets,url"],
+      cwd: root,
+      timeoutMs: 30000,
+      signal: opts.signal,
+    })
+    if (view.code === 0) {
+      try {
+        const parsed = JSON.parse(view.output)
+        const names: string[] = (Array.isArray(parsed.assets) ? parsed.assets : []).map((a: any) => String(a.name ?? ""))
+        const expected = path.basename(pkg.artifact)
+        const strayZips = names.filter((n) => n.endsWith(".zip") && n !== expected)
+        if (!names.includes(expected)) {
+          return fail("verify_assets", `aset ${expected} tidak ada di release ${tag} (ada: ${names.join(", ") || "kosong"})`, {
+            tag,
+            url: rel.url,
+            artifact: pkg.artifact,
+            sha256: pkg.sha256,
+            ci_main: result.ci_main,
+          })
+        }
+        if (strayZips.length) {
+          return fail("verify_assets", `aset zip asing ikut terunggah: ${strayZips.join(", ")}`, {
+            tag,
+            url: rel.url,
+            artifact: pkg.artifact,
+            sha256: pkg.sha256,
+            ci_main: result.ci_main,
+          })
+        }
+        if (typeof parsed.url === "string" && parsed.url) result.url = parsed.url
+      } catch {}
+    }
+    const list = await runCapture({
+      program: ghPath,
+      args: ["release", "list", "--limit", "50", "--json", "tagName,isDraft,url"],
+      cwd: root,
+      timeoutMs: 30000,
+      signal: opts.signal,
+    })
+    if (list.code === 0) {
+      try {
+        const releases = JSON.parse(list.output) as any[]
+        for (const r of releases) {
+          if (r.isDraft === true && !r.tagName) warnings.push(`draft yatim terdeteksi (tidak bertag): ${r.url ?? "(tanpa url)"}`)
+        }
+      } catch {}
+    }
+  }
+
+  // 7) Tunggu CI tag.
+  if (opts.waitCi !== false) {
+    const ci = await waitCi("CI tag", headSha, tag)
+    if ("error" in ci) {
+      return fail("ci_tag", `${ci.error} — release sudah terbit di ${result.url ?? tag}`, {
+        tag,
+        url: result.url,
+        artifact: pkg.artifact,
+        sha256: pkg.sha256,
+        ci_main: result.ci_main,
+      })
+    }
+    result.ci_tag = ci.conclusion
+    if (ci.conclusion !== "success") {
+      return fail("ci_tag", `CI tag selesai dengan conclusion ${ci.conclusion} — release sudah terbit di ${result.url ?? tag}, periksa workflow tag`, {
+        tag,
+        url: result.url,
+        artifact: pkg.artifact,
+        sha256: pkg.sha256,
+        ci_main: result.ci_main,
+        ci_tag: ci.conclusion,
+      })
+    }
+  }
+
+  result.ok = true
+  result.stage = "done"
+  return result
+}
+
 // --- smoke + rollback plan -------------------------------------------------------
 
 export interface SmokeCheck {

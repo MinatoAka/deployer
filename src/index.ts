@@ -12,6 +12,7 @@ import {
   smokeUrl,
   syncDeps,
   dispatchRaceCI,
+  orchestrateRelease,
   rebuildProject,
 } from "./release.ts"
 
@@ -335,7 +336,80 @@ function buildTools(state: State) {
     })
   }
 
-  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool, ciRace: ciRaceTool }
+  const releaseTool = async (input: any, ctx: any) => {
+    const dryRun = input?.dryRun === true
+    if (!options.allowPublish && !dryRun) {
+      return jsonResult({
+        ok: false,
+        stage: "plan",
+        tag: str(input?.tag),
+        warnings: [],
+        error:
+          "publish nonaktif: tambahkan \"allowPublish\": true pada opsi plugin deployer di config untuk menjalankan rilis one-shot (dryRun tetap boleh)",
+      })
+    }
+    let command: string[] | undefined
+    if (input?.command !== undefined) {
+      const valid =
+        Array.isArray(input.command) &&
+        input.command.length > 0 &&
+        input.command.every((c: unknown) => typeof c === "string" && c.trim().length > 0)
+      if (!valid) return jsonResult({ ok: false, stage: "package", tag: "", warnings: [], error: "command harus array string non-kosong [program, ...args]" })
+      command = input.command.map((c: string) => c.trim())
+    }
+    let targets: string[] | undefined
+    if (input?.targets !== undefined) {
+      const valid =
+        Array.isArray(input.targets) &&
+        input.targets.length > 0 &&
+        input.targets.every(
+          (t: unknown) =>
+            typeof t === "string" && (/^(native|android|linux)$/i.test(t.trim()) || /^[a-z0-9_]+\/[a-z0-9_]+$/i.test(t.trim())),
+        )
+      if (!valid) {
+        return jsonResult({
+          ok: false,
+          stage: "package",
+          tag: "",
+          warnings: [],
+          error: 'targets harus array berisi "native" / "android" / "linux" / "<goos>/<goarch>"',
+        })
+      }
+      targets = input.targets.map((t: string) => t.trim())
+    }
+    const ciTimeoutMs =
+      typeof input?.ciTimeoutMs === "number" && Number.isFinite(input.ciTimeoutMs)
+        ? Math.min(1800000, Math.max(10000, Math.round(input.ciTimeoutMs)))
+        : undefined
+    const r = await orchestrateRelease(root, {
+      tag: str(input?.tag) || undefined,
+      title: str(input?.title) || undefined,
+      notes: str(input?.notes) || undefined,
+      draft: input?.draft !== false,
+      dir: str(input?.dir) || undefined,
+      command,
+      targets,
+      waitCi: input?.waitCi !== false,
+      ciTimeoutMs,
+      dryRun,
+      signal: ctx?.signal,
+    })
+    return jsonResult({
+      ok: r.ok,
+      stage: r.stage,
+      tag: r.tag,
+      url: r.url ?? "",
+      artifact: r.artifact ?? "",
+      sha256: r.sha256 ?? "",
+      ci_main: r.ci_main ?? "",
+      ci_tag: r.ci_tag ?? "",
+      warnings: r.warnings,
+      ...(r.plan ? { plan: r.plan } : {}),
+      ...(r.error ? { error: r.error } : {}),
+    })
+  }
+
+  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool, ciRace: ciRaceTool, release: releaseTool }
 }
 
 const checkSchema = {
@@ -689,6 +763,47 @@ export default Plugin.define({
         },
         options: { namespace: "deployer", codemode: true },
         execute: tools.ciRace,
+      })
+      editor.add({
+        name: "release",
+        description:
+          "One-shot gated release: check_release must pass, rebuild+package (binary version verified), push branch+tag, wait for branch CI green, publish (draft by default) with only this artifact, verify release assets, then wait for tag CI. Stops at the failing stage without a half publish. Requires allowPublish:true (dryRun plan is always allowed). The working tree must already be clean with the version bumped and committed.",
+        input: {
+          type: "object",
+          properties: {
+            tag: { type: "string", description: "Release tag (default: detected project version)" },
+            title: { type: "string" },
+            notes: { type: "string", description: "Release notes (default: commit list since previous tag)" },
+            draft: { type: "boolean", description: "Create as draft (default true)" },
+            dir: { type: "string", description: "Artifact directory to package (default: detected dist/build/out)" },
+            command: { type: "array", items: { type: "string" }, description: "Explicit build command argv (default: auto-detect)" },
+            targets: { type: "array", items: { type: "string" }, description: "Go cross-compile targets (default native + android/arm64 + linux/amd64)" },
+            waitCi: { type: "boolean", description: "Wait for branch CI before publish and tag CI after (default true)" },
+            ciTimeoutMs: { type: "integer", minimum: 10000, maximum: 1800000 },
+            dryRun: { type: "boolean", description: "Return the stage plan only, execute nothing" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            stage: { type: "string" },
+            tag: { type: "string" },
+            url: { type: "string" },
+            artifact: { type: "string" },
+            sha256: { type: "string" },
+            ci_main: { type: "string" },
+            ci_tag: { type: "string" },
+            warnings: { type: "array", items: { type: "string" } },
+            plan: { type: "array", items: { type: "string" } },
+            error: { type: "string" },
+          },
+          required: ["ok", "stage"],
+          additionalProperties: true,
+        },
+        options: { namespace: "deployer", codemode: true },
+        execute: tools.release,
       })
     })
   },
