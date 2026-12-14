@@ -63,6 +63,7 @@ yang ada) sebelum diserahkan ke `gh`.
 
 - Sumber versi dideteksi dari yang ada: `package.json`,
   `package-lock.json` (versi root), `pyproject.toml` (`[project]`),
+  file versi Go (`internal/version/version.go` dan kandidat umumnya — pola `Version = "x.y.z"`),
   `Cargo.toml` (`[package]`). Bump menulis target yang sama ke semua
   sumber yang ditemukan dan melaporkan `previous` per file.
   Pembandingan versi adalah core numerik `x.y.z` (suffix pra-rilis

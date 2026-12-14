@@ -54,14 +54,20 @@ Preflight tanpa mengubah apa pun. Pemeriksaan berurutan:
 `ok` true hanya bila tidak ada pemeriksaan berstatus `fail`
 (warn masih boleh lanjut dengan sadar).
 
-### `deployer_version` `{bump?, to?}` → `{ok, version, bump, previous, files}`
+### `deployer_version` `{bump?, to?, allowDowngrade?}` → `{ok, version, bump, previous, files}`
 
 Menaikkan versi secara seragam ke semua sumber versi yang ditemukan:
 `package.json`, `package-lock.json` (field root + `packages[""]`),
-`pyproject.toml` (`[project].version`), `Cargo.toml` (`[package].version`).
+`pyproject.toml` (`[project].version`), `Cargo.toml` (`[package].version`),
+dan file versi Go (`internal/version/version.go`, `pkg/version/version.go`,
+`version/version.go`, `internal/version.go`, `pkg/version.go`,
+`version.go` — pola `Version = "x.y.z"`, karena `go.mod` sendiri tidak
+memuat versi proyek).
 `bump` salah satu dari `patch` (default) / `minor` / `major`; atau `to`
 untuk versi eksplisit `x.y.z` yang harus **lebih tinggi** dari versi
-saat ini — versi sama/lebih rendah ditolak. Bila tidak ada sumber
+saat ini — versi sama ditolak, dan reset ke versi lebih rendah hanya
+diizinkan bila `allowDowngrade: true` dikirim eksplisit (mis. mereset
+penomoran proyek ke 0.1.0). Bila tidak ada sumber
 versi sama sekali, balasannya `ok:false` jujur. File JSON ditulis
 ulang dengan format 2-spasi; perubahan versi saja yang bermakna,
 format sisanya dinormalisasi ulang oleh JSON.stringify.

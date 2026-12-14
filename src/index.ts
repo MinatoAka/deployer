@@ -97,7 +97,7 @@ function buildTools(state: State) {
   const versionTool = async (input: any) => {
     const bump = input?.bump !== undefined && typeof input.bump !== "string" ? "" : str(input?.bump) || undefined
     const to = input?.to !== undefined ? str(input?.to) : undefined
-    const r = bumpVersion(root, { bump, to: to || undefined })
+    const r = bumpVersion(root, { bump, to: to || undefined, allowDowngrade: input?.allowDowngrade === true })
     if (!r.ok) return jsonResult({ ok: false, version: "", files: [], error: r.error })
     return jsonResult({ ok: true, version: r.version, bump: bump ?? (to ? "custom" : "patch"), previous: r.previous, files: r.files })
   }
@@ -344,12 +344,13 @@ export default Plugin.define({
       editor.add({
         name: "version",
         description:
-          "Bump the project version consistently across package.json, package-lock.json, pyproject.toml, and Cargo.toml (patch/minor/major or an explicit higher version).",
+          "Bump the project version consistently across package.json, package-lock.json, pyproject.toml, Cargo.toml, and Go version files (internal/version/*.go, version.go) — patch/minor/major or an explicit version.",
         input: {
           type: "object",
           properties: {
             bump: { type: "string", enum: ["patch", "minor", "major"], description: "Version bump kind (default patch)" },
-            to: { type: "string", description: "Explicit higher version, e.g. 0.2.0 (overrides bump)" },
+            to: { type: "string", description: "Explicit version, e.g. 0.2.0 (overrides bump); must be higher unless allowDowngrade" },
+            allowDowngrade: { type: "boolean", description: "Allow resetting to a lower explicit version (default false)" },
           },
           additionalProperties: false,
         },

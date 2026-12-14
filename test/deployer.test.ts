@@ -230,6 +230,28 @@ describe("version bump", () => {
     if (r.ok) assert.equal(r.version, "1.2.4")
   })
 
+  test("proyek Go: versi dari internal/version/version.go, minor naik, reset butuh allowDowngrade", () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "internal/version"), { recursive: true })
+    fs.writeFileSync(path.join(root, "go.mod"), "module example.com/x\n\ngo 1.22\n")
+    const verFile = path.join(root, "internal/version/version.go")
+    fs.writeFileSync(verFile, 'package version\n\nconst Version = "0.3.0"\n')
+    const sources = detectVersionSources(root)
+    assert.deepEqual(sources, [{ file: "internal/version/version.go", version: "0.3.0" }])
+
+    const minor = bumpVersion(root, { bump: "minor" })
+    assert.equal(minor.ok, true)
+    if (minor.ok) assert.equal(minor.version, "0.4.0")
+    assert.match(fs.readFileSync(verFile, "utf8"), /Version = "0\.4\.0"/)
+
+    // reset ke bawah tanpa flag ditolak; dengan allowDowngrade boleh
+    assert.equal(bumpVersion(root, { to: "0.1.0" }).ok, false)
+    const reset = bumpVersion(root, { to: "0.1.0", allowDowngrade: true })
+    assert.equal(reset.ok, true)
+    if (reset.ok) assert.equal(reset.version, "0.1.0")
+    assert.match(fs.readFileSync(verFile, "utf8"), /Version = "0\.1\.0"/)
+  })
+
   test("tanpa sumber versi: gagal jujur", () => {
     assert.equal(bumpVersion(tempRoot(), {}).ok, false)
   })

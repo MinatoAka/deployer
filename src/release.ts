@@ -145,6 +145,15 @@ export interface VersionSource {
   version: string
 }
 
+const GO_VERSION_FILES = [
+  "internal/version/version.go",
+  "pkg/version/version.go",
+  "version/version.go",
+  "internal/version.go",
+  "pkg/version.go",
+  "version.go",
+]
+
 export function detectVersionSources(root: string): VersionSource[] {
   const sources: VersionSource[] = []
   const readJson = (name: string): any | undefined => {
@@ -172,6 +181,16 @@ export function detectVersionSources(root: string): VersionSource[] {
   if (py) sources.push({ file: "pyproject.toml", version: py })
   const cargo = tomlVersion("Cargo.toml", "package")
   if (cargo) sources.push({ file: "Cargo.toml", version: cargo })
+
+  // Proyek Go: versi hidup di file kode (go.mod sendiri tidak memuat
+  // versi proyek) — cari pola Version = "x.y.z" di kandidat umum.
+  for (const rel of GO_VERSION_FILES) {
+    try {
+      const text = fs.readFileSync(path.join(root, rel), "utf8")
+      const m = text.match(/\bVersion\s*(?:string\s*)?=\s*"([^"]+)"/)
+      if (m) sources.push({ file: rel, version: m[1] })
+    } catch {}
+  }
   return sources
 }
 
@@ -197,11 +216,11 @@ function bumpCore(current: [number, number, number], bump: string): string {
 
 export function bumpVersion(
   root: string,
-  opts: { bump?: string; to?: string },
+  opts: { bump?: string; to?: string; allowDowngrade?: boolean },
 ): BumpResult {
   const sources = detectVersionSources(root)
   if (!sources.length) {
-    return { ok: false, error: "tidak ada sumber versi yang ditemukan (package.json/package-lock.json/pyproject.toml/Cargo.toml)" }
+    return { ok: false, error: "tidak ada sumber versi yang ditemukan (package.json/package-lock.json/pyproject.toml/Cargo.toml/internal/version/*.go)" }
   }
   const primary = sources.find((s) => s.file === "package.json") ?? sources[0]
   const current = parseCore(primary.version)
@@ -214,8 +233,15 @@ export function bumpVersion(
       return { ok: false, error: `versi tujuan tidak valid (harus x.y.z): ${to}` }
     }
     const targetCore = parseCore(to)!
-    if (compareCore(targetCore, current) <= 0) {
-      return { ok: false, error: `versi tujuan ${to} harus lebih tinggi dari saat ini ${primary.version}` }
+    const cmp = compareCore(targetCore, current)
+    if (cmp === 0) {
+      return { ok: false, error: `versi tujuan ${to} sama dengan versi saat ini ${primary.version}` }
+    }
+    if (cmp < 0 && opts.allowDowngrade !== true) {
+      return {
+        ok: false,
+        error: `versi tujuan ${to} lebih rendah dari saat ini ${primary.version} — untuk reset eksplisit kirim allowDowngrade:true`,
+      }
     }
     target = to
   } else {
@@ -262,6 +288,17 @@ export function bumpVersion(
   }
   if (present.has("pyproject.toml")) patchToml("pyproject.toml", "project")
   if (present.has("Cargo.toml")) patchToml("Cargo.toml", "package")
+  const patchGoVersion = (name: string) => {
+    try {
+      const abs = path.join(root, name)
+      const text = fs.readFileSync(abs, "utf8")
+      const re = /((?:^|\n)[^\n]*?\bVersion\s*(?:string\s*)?=\s*")[^"]*(")/
+      if (!re.test(text)) return
+      fs.writeFileSync(abs, text.replace(re, `$1${target}$2`), "utf8")
+      files.push(name)
+    } catch {}
+  }
+  for (const rel of GO_VERSION_FILES) if (present.has(rel)) patchGoVersion(rel)
 
   if (!files.length) return { ok: false, error: "tidak ada file versi yang berhasil diperbarui" }
   return { ok: true, version: target, previous, files }

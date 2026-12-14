@@ -17,9 +17,9 @@ npm run typecheck # tsc --noEmit
 Hasil:
 
 ```text
-ℹ tests 18
+ℹ tests 19
 ℹ suites 6
-ℹ pass 18
+ℹ pass 19
 ℹ fail 0
 ```
 
@@ -40,6 +40,11 @@ Typecheck (`tsc --noEmit`): bersih, tanpa error.
 | `check_release + rollback` | Pada fixture git sungguhan (repo temp dengan dua tag): pohon bersih pass, tag `v0.2.0` yang sudah ada terdeteksi fail, versi terbaca konsisten; rollback plan menunjuk current `v0.2.0` → target `v0.1.0` dengan `executed:false`; folder non-git gagal di pemeriksaan pertama |
 | `package` | `dist/` fixture ter-zip ke `release/dist-v1.2.3.zip`, SHA256 balasan sama persis dengan hash file di disk, signature ZIP + EOCD valid, jumlah file benar; ZIP kosong valid (EOCD saja); tanpa artefak gagal jujur |
 | `smoke` | Server lokal sungguhan: URL 200 dengan CSP + title → semua check pass; URL 500 → `ok:false` dengan check status fail; URL tidak valid ditolak |
+
+Tambahan v0.3.0: proyek Go teruji end-to-end lewat fixture
+`internal/version/version.go` — deteksi sumber versi Go benar,
+minor bump menulis `0.4.0` ke file yang sama, reset ke `0.1.0`
+ditolak tanpa `allowDowngrade` dan berhasil dengannya.
 
 Semua test offline (repo git temp, server HTTP lokal, direktori temp)
 — tidak ada push, tag, atau panggilan GitHub sungguhan dalam test;

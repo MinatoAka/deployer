@@ -44,7 +44,7 @@ deployer/
 │   ├── index.ts               Registrasi plugin, 6 tool deployer_*
 │   ├── release.ts             Git/versi/packaging ZIP+SHA256/gh release/smoke/rollback
 │   └── http.ts                Fetch dengan timeout bersama
-├── test/deployer.test.ts      18 test (pure logic + wiring + hook auto on/off + git fixture)
+├── test/deployer.test.ts      19 test (pure logic + wiring + hook auto on/off + git fixture)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini
