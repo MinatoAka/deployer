@@ -1379,6 +1379,7 @@ export async function createGithubRelease(
   }
 
   if (existingDraftUrl !== undefined) {
+    let finalUrl = existingDraftUrl
     if (artifactAbs.length) {
       const up = await ghRun(["release", "upload", tag, ...artifactAbs, "--clobber"])
       if (up.code !== 0 || up.spawnError) {
@@ -1390,8 +1391,18 @@ export async function createGithubRelease(
       if (pub.code !== 0 || pub.spawnError) {
         return { ok: false, error: `mempublikasikan draft ${tag} gagal${pub.spawnError ? ` (${pub.spawnError})` : ` — ${tailOf(pub)}`}` }
       }
+      // URL draft pra-publish bisa berupa untagged-<hash>; URL publik
+      // asli baru ada setelah publish — ambil ulang dari GitHub dan
+      // pakai itu bila tersedia.
+      const after = await ghRun(["release", "view", tag, "--json", "url"])
+      if (after.code === 0) {
+        try {
+          const parsed = JSON.parse(after.output)
+          if (typeof parsed?.url === "string" && parsed.url) finalUrl = parsed.url
+        } catch {}
+      }
     }
-    return { ok: true, tag, draft: opts.draft, url: existingDraftUrl, artifacts: opts.artifacts }
+    return { ok: true, tag, draft: opts.draft, url: finalUrl, artifacts: opts.artifacts }
   }
 
   // Tag wajib sudah ada di remote origin: gh release create --draft

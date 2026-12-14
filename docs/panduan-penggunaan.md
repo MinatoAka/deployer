@@ -137,6 +137,9 @@ shell):
   membuat release kedua di sampingnya.
 - `notes` default digenerate dari daftar commit sejak tag sebelumnya
   (maks. 50 baris); `title` default sama dengan tag.
+- Saat mempromosikan draft, `url` yang dikembalikan adalah URL publik
+  pasca-publish yang diambil ulang dari GitHub — bukan URL draft
+  pra-publish yang bisa berbentuk `untagged-…`.
 - Balasan sukses: `{ok, released, draft, tag, url, artifacts}` —
   `released` hanya true bila bukan draft. Kegagalan `gh` dikembalikan
   sebagai pesan ringkas (3 baris terakhir output), bukan log mentah.

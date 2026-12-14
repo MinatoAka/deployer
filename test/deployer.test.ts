@@ -240,7 +240,7 @@ describe("wiring + gate publish", () => {
         "#!/bin/sh",
         `STATE="${stateDir}"`,
         'case "$1 $2" in',
-        `  "release view") echo '{"tagName":"v1.0.0","isDraft":true,"url":"https://github.com/example/app/releases/1"}';;`,
+        `  "release view") if [ -f "$STATE/published" ]; then echo '{"tagName":"v1.0.0","isDraft":false,"url":"https://github.com/example/app/releases/tag/v1.0.0"}'; else echo '{"tagName":"v1.0.0","isDraft":true,"url":"https://github.com/example/app/releases/untagged-abc123"}'; fi;;`,
         `  "release upload") touch "$STATE/uploaded";;`,
         `  "release edit") touch "$STATE/published";;`,
         `  "release create") touch "$STATE/created"; echo "https://github.com/example/app/releases/2";;`,
@@ -257,7 +257,8 @@ describe("wiring + gate publish", () => {
       assert.equal(r.ok, true, JSON.stringify(r))
       if (r.ok) {
         assert.equal(r.draft, false)
-        assert.equal(r.url, "https://github.com/example/app/releases/1")
+        // URL publik pasca-publish, bukan URL draft untagged-... pra-publish.
+        assert.equal(r.url, "https://github.com/example/app/releases/tag/v1.0.0")
       }
       assert.ok(fs.existsSync(path.join(stateDir, "uploaded")))
       assert.ok(fs.existsSync(path.join(stateDir, "published")))
