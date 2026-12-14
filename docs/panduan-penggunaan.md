@@ -122,6 +122,19 @@ dihasilkan: verifikasi artefak target → checkout & build di tag itu →
 uji smoke → deploy menggantikan yang live → verifikasi produksi →
 jalur kembali bila gagal. `executed` selalu `false`.
 
+### `deployer_sync_deps` `{root?, confirm?}` → `{ok, libraries, outdated, updated, errors, scanned_projects}`
+
+Matriks versi fleet Go lokal: memindai semua `go.mod` di bawah root
+sesi (atau `root` khusus di dalamnya), menentukan versi terbaru tiap
+library lokal dari tag git-nya (lokal digabung `ls-remote` origin,
+termasuk tag berprefix subdirektori seperti `ai/v0.2.0`), lalu
+melaporkan setiap require consumer yang lebih tua dari itu sebagai
+`outdated`. Tanpa `confirm` tidak ada yang diubah — ini murni
+laporan drift antar-repo. Dengan `confirm: true`, require yang
+usang dinaikkan via `go mod edit` lalu `go mod tidy` per consumer
+yang berubah. Project pensiun yang masih ada di folder induk akan
+ikut terlaporkan — pindahkan dari folder induk atau abaikan barisnya.
+
 ## Workflow rilis yang disarankan
 
 1. `deployer_check_release` — bereskan semua `fail` dulu (terutama

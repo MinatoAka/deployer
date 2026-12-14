@@ -6,7 +6,7 @@ import * as path from "node:path"
 import * as crypto from "node:crypto"
 import { execFileSync } from "node:child_process"
 import plugin, { detectDeployIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
-import { bumpVersion, detectVersionSources, packageDir, zipBuffer } from "../src/release.ts"
+import { bumpVersion, detectVersionSources, packageDir, syncDeps, zipBuffer } from "../src/release.ts"
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "deployer-test-"))
@@ -164,7 +164,7 @@ describe("auto on/off (context hook)", () => {
 })
 
 describe("wiring + gate publish", () => {
-  test("enam tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
+  test("tujuh tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).allowPublish, false)
     assert.equal(resolveOptions({ allowPublish: true }).allowPublish, true)
@@ -177,6 +177,7 @@ describe("wiring + gate publish", () => {
         "deployer_package",
         "deployer_rollback",
         "deployer_smoke",
+        "deployer_sync_deps",
         "deployer_version",
       ],
     )
@@ -349,6 +350,88 @@ describe("smoke", () => {
       assert.equal(invalid.ok, false)
     } finally {
       server.close()
+    }
+  })
+})
+
+describe("sync_deps: matriks versi fleet Go", () => {
+  function fleetFixture(): string {
+    const parent = tempRoot()
+    const runGit = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" })
+    const lib = path.join(parent, "lib-a")
+    fs.mkdirSync(lib, { recursive: true })
+    fs.writeFileSync(path.join(lib, "go.mod"), "module example.com/liba\n\ngo 1.22\n")
+    fs.writeFileSync(path.join(lib, "lib.go"), "package liba\n")
+    runGit(lib, "init", "-b", "main")
+    runGit(lib, "config", "user.email", "test@example.com")
+    runGit(lib, "config", "user.name", "Test")
+    runGit(lib, "add", "-A")
+    runGit(lib, "commit", "-m", "v0.1.0")
+    runGit(lib, "tag", "v0.1.0")
+    fs.writeFileSync(path.join(lib, "lib.go"), "package liba\n// rilis baru\n")
+    runGit(lib, "add", "-A")
+    runGit(lib, "commit", "-m", "v0.2.0")
+    runGit(lib, "tag", "v0.2.0")
+
+    const app = path.join(parent, "app")
+    fs.mkdirSync(app, { recursive: true })
+    fs.writeFileSync(
+      path.join(app, "go.mod"),
+      "module example.com/app\n\ngo 1.22\n\nrequire example.com/liba v0.1.0\n\nreplace example.com/liba => ../lib-a\n",
+    )
+    fs.writeFileSync(path.join(app, "main.go"), "package main\n\nimport _ \"example.com/liba\"\n\nfunc main() {}\n")
+    return parent
+  }
+
+  test("laporan drift tanpa confirm tidak mengubah go.mod consumer", async () => {
+    const parent = fleetFixture()
+    const r = await syncDeps(parent, {})
+    assert.equal(r.ok, true)
+    if (r.ok) {
+      assert.deepEqual(r.libraries, [{ module: "example.com/liba", project: "lib-a", latest: "0.2.0", tag: "v0.2.0" }])
+      assert.deepEqual(r.outdated, [{ consumer: "app", module: "example.com/liba", required: "v0.1.0", latest: "0.2.0" }])
+      assert.deepEqual(r.updated, [])
+    }
+    assert.match(fs.readFileSync(path.join(parent, "app/go.mod"), "utf8"), /liba v0\.1\.0/)
+  })
+
+  test("confirm menaikkan require consumer dan tidy berhasil (replace lokal)", async () => {
+    const parent = fleetFixture()
+    const r = await syncDeps(parent, { confirm: true })
+    assert.equal(r.ok, true)
+    if (r.ok) {
+      assert.deepEqual(r.errors, [])
+      assert.ok(r.updated.some((u) => u.includes("app") && u.includes("v0.2.0")), JSON.stringify(r.updated))
+    }
+    assert.match(fs.readFileSync(path.join(parent, "app/go.mod"), "utf8"), /liba v0\.2\.0/)
+  })
+
+  test("tag submodule berprefix direktori (ai/vX) dikenali", async () => {
+    const parent = tempRoot()
+    const repo = path.join(parent, "multi")
+    fs.mkdirSync(path.join(repo, "ai"), { recursive: true })
+    const runGit = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "pipe" })
+    runGit("init", "-b", "main")
+    runGit("config", "user.email", "test@example.com")
+    runGit("config", "user.name", "Test")
+    fs.writeFileSync(path.join(repo, "go.mod"), "module example.com/multi\n\ngo 1.22\n")
+    fs.writeFileSync(path.join(repo, "ai/go.mod"), "module example.com/multi/ai\n\ngo 1.22\n")
+    fs.writeFileSync(path.join(repo, "ai/ai.go"), "package ai\n")
+    runGit("add", "-A")
+    runGit("commit", "-m", "ai v0.1.0")
+    runGit("tag", "ai/v0.1.0")
+    fs.writeFileSync(path.join(repo, "ai/ai.go"), "package ai\n// baru\n")
+    runGit("add", "-A")
+    runGit("commit", "-m", "ai v0.2.0")
+    runGit("tag", "ai/v0.2.0")
+    const app = path.join(parent, "app")
+    fs.mkdirSync(app, { recursive: true })
+    fs.writeFileSync(path.join(app, "go.mod"), "module example.com/app\n\ngo 1.22\n\nrequire example.com/multi/ai v0.1.0\n")
+    const r = await syncDeps(parent, {})
+    assert.equal(r.ok, true)
+    if (r.ok) {
+      assert.ok(r.libraries.some((l) => l.module === "example.com/multi/ai" && l.latest === "0.2.0"), JSON.stringify(r.libraries))
+      assert.ok(r.outdated.some((o) => o.module === "example.com/multi/ai" && o.consumer === "app"))
     }
   })
 })

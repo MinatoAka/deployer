@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import * as fs from "node:fs"
+import * as path from "node:path"
 import {
   bumpVersion,
   checkRelease,
@@ -8,6 +9,7 @@ import {
   packageDir,
   rollbackPlan,
   smokeUrl,
+  syncDeps,
 } from "./release.ts"
 
 // Deployer tools: gerbang terakhir dari build ke rilis.
@@ -198,7 +200,32 @@ function buildTools(state: State) {
     return jsonResult({ ok: true, current_tag: r.current_tag, target_tag: r.target_tag, steps: r.steps, executed: false })
   }
 
-  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool }
+  const syncDepsTool = async (input: any, ctx: any) => {
+    const scanRoot = typeof input?.root === "string" && input.root.trim() ? input.root.trim() : state.root
+    // root kustom harus tetap di dalam root sesi
+    let effectiveRoot = state.root
+    if (scanRoot !== state.root) {
+      const rootAbs = path.resolve(state.root)
+      const target = path.isAbsolute(scanRoot) ? path.resolve(scanRoot) : path.resolve(rootAbs, scanRoot)
+      const rel = path.relative(rootAbs, target)
+      if (rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) {
+        return jsonResult({ ok: false, libraries: [], outdated: [], updated: [], errors: [`root di luar proyek sesi: ${scanRoot}`] })
+      }
+      effectiveRoot = target
+    }
+    const r = await syncDeps(effectiveRoot, { confirm: input?.confirm === true, signal: ctx?.signal })
+    if (!r.ok) return jsonResult({ ok: false, libraries: [], outdated: [], updated: [], errors: [r.error] })
+    return jsonResult({
+      ok: r.errors.length === 0,
+      libraries: r.libraries,
+      outdated: r.outdated,
+      updated: r.updated,
+      errors: r.errors,
+      scanned_projects: r.scanned_projects,
+    })
+  }
+
+  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool }
 }
 
 const checkSchema = {
@@ -481,6 +508,35 @@ export default Plugin.define({
         },
         options: { namespace: "deployer", codemode: true },
         execute: tools.rollback,
+      })
+      editor.add({
+        name: "sync_deps",
+        description:
+          "Fleet version matrix for local Go libraries: compares each library's latest local git tag against every consumer go.mod under the scan root, reports outdated requires, and with confirm:true bumps them (go mod edit + tidy).",
+        input: {
+          type: "object",
+          properties: {
+            root: { type: "string", description: "Scan root inside the session project (default: session root), e.g. the parent folder of all repos" },
+            confirm: { type: "boolean", description: "Apply the outdated requires (default false: report only)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            libraries: { type: "array", items: { type: "object", additionalProperties: true } },
+            outdated: { type: "array", items: { type: "object", additionalProperties: true } },
+            updated: { type: "array", items: { type: "string" } },
+            errors: { type: "array", items: { type: "string" } },
+            scanned_projects: { type: "number" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "deployer", codemode: true },
+        execute: tools.syncDeps,
       })
     })
   },

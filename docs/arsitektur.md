@@ -67,7 +67,18 @@ yang ada) sebelum diserahkan ke `gh`.
   `Cargo.toml` (`[package]`). Bump menulis target yang sama ke semua
   sumber yang ditemukan dan melaporkan `previous` per file.
   Pembandingan versi adalah core numerik `x.y.z` (suffix pra-rilis
-  hanya diterima pada input `to`, dan target harus lebih tinggi).
+  hanya diterima pada input `to`; target harus lebih tinggi kecuali
+  reset eksplisit dengan `allowDowngrade: true`).
+- `syncDeps` memindai semua `go.mod` di bawah root (kedalaman 3),
+  memasangkan modul library lokal dengan tag git terbarunya —
+  tag lokal digabung hasil `git ls-remote --tags origin` agar clone
+  yang tertinggal tag tetap akurat, termasuk tag berprefix
+  subdirektori (`ai/vX`, `browser/vX`) yang prefix-nya diambil dari
+  `git rev-parse --show-prefix` (kebal perbedaan representasi path
+  bind-mount Termux `/root` vs path host). Confirm mode menjalankan
+  `go mod edit -require=...` lalu `go mod tidy` per consumer yang
+  berubah; kegagalan per consumer dilaporkan, bukan menggagalkan
+  laporan keseluruhan.
 - Packaging menulis ZIP sendiri (tanpa dependensi): CRC32 per file,
   deflate via `node:zlib`, header lokal + central directory + EOCD
   klasik (tanpa Zip64 — artefak >4GB ditolak oleh batas total isi

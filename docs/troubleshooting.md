@@ -60,6 +60,18 @@ deploy sah memang tidak memasang CSP di header atau tidak punya
 `<title>`. Perlakukan warn sebagai catatan untuk dilihat, bukan
 kegagalan rilis. Status HTTP ≥400 adalah fail sungguhan.
 
+## sync_deps: libraries kosong padahal tag-nya ada
+
+Penyebab historisnya adalah representasi path: di Termux, `/root`
+adalah bind mount dari home asli, jadi path absolut dari
+`git rev-parse --show-toplevel` tidak sebasis dengan path turunan
+sesi — prefix tag yang dihitung dari selisih keduanya menjadi
+ngaco. Sejak v0.4.0 prefix diambil dari `git rev-parse --show-prefix`
+yang selalu relatif terhadap root repo, dan daftar tag digabung
+dari `ls-remote` origin. Bila hasil tetap kosong, cek git-nya
+sendiri dulu: `git -C <repo> tag --list 'v*'` dan
+`git -C <repo> ls-remote --tags origin`.
+
 ## Plugin tidak muncul / tools tidak terdaftar
 
 1. Cek `opencode plugin list` memuat `deployer` dari config/path yang

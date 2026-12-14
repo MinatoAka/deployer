@@ -20,7 +20,8 @@ sisi produksi artefak adalah plugin **builder**
 | Tool | Fungsi singkat |
 |---|---|
 | `deployer_check_release` | Preflight tanpa mengubah apa pun: git repo, pohon kerja bersih, branch, konsistensi versi antar-manifest, tag belum dipakai, remote, artefak, gh. |
-| `deployer_version` | Bump patch/minor/major atau versi eksplisit, diterapkan seragam ke `package.json`, `package-lock.json`, `pyproject.toml`, `Cargo.toml`. |
+| `deployer_version` | Bump patch/minor/major atau versi eksplisit, diterapkan seragam ke `package.json`, `package-lock.json`, `pyproject.toml`, `Cargo.toml`, dan file versi Go. |
+| `deployer_sync_deps` | Matriks versi fleet Go lokal: bandingkan tag terbaru tiap library lokal dengan `go.mod` semua consumer di folder induk, laporkan drift, naikkan require hanya dengan `confirm: true`. |
 | `deployer_package` | Zip direktori output web (`dist/` dst.) ke `release/<nama>-v<versi>.zip` + SHA256, jumlah file, ukuran. |
 | `deployer_github_release` | Buat GitHub release via `gh` — **digate `allowPublish`**, draft secara default, `dryRun` untuk rencana saja. |
 | `deployer_smoke` | Verifikasi URL yang sudah ter-deploy: status HTTP, content-type, CSP, judul halaman, waktu muat. |
@@ -44,7 +45,7 @@ deployer/
 │   ├── index.ts               Registrasi plugin, 6 tool deployer_*
 │   ├── release.ts             Git/versi/packaging ZIP+SHA256/gh release/smoke/rollback
 │   └── http.ts                Fetch dengan timeout bersama
-├── test/deployer.test.ts      19 test (pure logic + wiring + hook auto on/off + git fixture)
+├── test/deployer.test.ts      22 test (pure logic + wiring + hook auto on/off + git fixture + fleet sync)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

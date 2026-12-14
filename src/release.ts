@@ -304,6 +304,221 @@ export function bumpVersion(
   return { ok: true, version: target, previous, files }
 }
 
+// --- sync_deps: matriks versi library lokal vs go.mod semua consumer ---------
+
+export interface GoProjectInfo {
+  dirAbs: string
+  rel: string
+  module: string
+  requires: { path: string; version: string }[]
+}
+
+export function parseGoMod(text: string): { module?: string; requires: { path: string; version: string }[] } {
+  const requires: { path: string; version: string }[] = []
+  let module: string | undefined
+  let inBlock = false
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/\/\/.*$/, "").trim()
+    if (!line) continue
+    const modM = line.match(/^module\s+(\S+)$/)
+    if (modM && !module) module = modM[1]
+    if (/^require\s*\($/.test(line)) {
+      inBlock = true
+      continue
+    }
+    if (inBlock && line === ")") {
+      inBlock = false
+      continue
+    }
+    const m = inBlock ? line.match(/^(\S+)\s+(v\S+)$/) : line.match(/^require\s+(\S+)\s+(v\S+)$/)
+    if (m) requires.push({ path: m[1], version: m[2] })
+  }
+  return { module, requires }
+}
+
+const SYNC_SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", "coverage", "vendor", "release"])
+
+export function discoverGoProjects(root: string): GoProjectInfo[] {
+  let rootAbs = path.resolve(root)
+  try {
+    rootAbs = fs.realpathSync(rootAbs)
+  } catch {}
+  const projects: GoProjectInfo[] = []
+  const walk = (dir: string, depth: number): void => {
+    if (depth > 3) return
+    const goMod = path.join(dir, "go.mod")
+    if (fs.existsSync(goMod)) {
+      try {
+        const parsed = parseGoMod(fs.readFileSync(goMod, "utf8"))
+        if (parsed.module) {
+          projects.push({
+            dirAbs: dir,
+            rel: toPosix(path.relative(rootAbs, dir)) || ".",
+            module: parsed.module,
+            requires: parsed.requires,
+          })
+        }
+      } catch {}
+    }
+    let entries: fs.Dirent[]
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const e of entries) {
+      if (!e.isDirectory() || SYNC_SKIP_DIRS.has(e.name) || e.name.startsWith(".")) continue
+      walk(path.join(dir, e.name), depth + 1)
+    }
+  }
+  walk(rootAbs, 0)
+  projects.sort((a, b) => a.rel.localeCompare(b.rel))
+  return projects
+}
+
+function compareVersions(a: string, b: string): number {
+  const pa = parseCore(a)
+  const pb = parseCore(b)
+  if (!pa || !pb) return a.localeCompare(b)
+  const core = compareCore(pa, pb)
+  if (core !== 0) return core
+  const preA = a.includes("-") ? a.split("-", 2)[1] : ""
+  const preB = b.includes("-") ? b.split("-", 2)[1] : ""
+  if (preA === preB) return 0
+  if (!preA) return 1
+  if (!preB) return -1
+  return preA.localeCompare(preB)
+}
+
+export interface SyncDepLibrary {
+  module: string
+  project: string
+  latest: string
+  tag: string
+}
+
+export interface SyncDepOutdated {
+  consumer: string
+  module: string
+  required: string
+  latest: string
+}
+
+export async function syncDeps(
+  root: string,
+  opts: { confirm?: boolean; signal?: AbortSignal } = {},
+): Promise<
+  | {
+      ok: true
+      libraries: SyncDepLibrary[]
+      outdated: SyncDepOutdated[]
+      updated: string[]
+      errors: string[]
+      scanned_projects: number
+    }
+  | { ok: false; error: string }
+> {
+  const projects = discoverGoProjects(root)
+  if (!projects.length) {
+    return {
+      ok: false,
+      error: "tidak ada proyek Go (go.mod) ditemukan di bawah root sesi — panggil dari folder induk koleksi repo atau tentukan root",
+    }
+  }
+
+  const libraries: SyncDepLibrary[] = []
+  for (const p of projects) {
+    const top = await git(p.dirAbs, ["rev-parse", "--show-toplevel"], opts.signal)
+    if (top.code !== 0 || !top.output.trim()) continue
+    const repoAbs = path.resolve(top.output.trim())
+    // Prefix subdir dari git sendiri (--show-prefix): kebal perbedaan
+    // representasi path bind-mount (/root Termux vs path host aslinya).
+    const prefixRun = await git(p.dirAbs, ["rev-parse", "--show-prefix"], opts.signal)
+    const subdirRel =
+      prefixRun.code === 0 ? toPosix(prefixRun.output.trim().replace(/\/$/, "")) : toPosix(path.relative(repoAbs, p.dirAbs))
+    const prefix = !subdirRel || subdirRel === "." ? "v" : `${subdirRel}/v`
+    const tagsRun = await git(repoAbs, ["tag", "--list", `${prefix}*`, "--sort=-v:refname"], opts.signal)
+    if (tagsRun.code !== 0) continue
+    const tagNames = new Set(tagsRun.output.split("\n").map((s) => s.trim()).filter(Boolean))
+    // Gabung tag dari remote: clone lokal bisa tertinggal tag rilis terbaru.
+    const remoteRun = await git(repoAbs, ["ls-remote", "--tags", "origin"], opts.signal)
+    if (remoteRun.code === 0) {
+      for (const line of remoteRun.output.split("\n")) {
+        const ref = line.trim().split(/\s+/).pop() ?? ""
+        if (!ref.startsWith(`refs/tags/${prefix}`)) continue
+        const tag = ref.slice("refs/tags/".length).replace(/\^\{\}$/, "")
+        if (tag.startsWith(prefix)) tagNames.add(tag)
+      }
+    }
+    const versions = [...tagNames]
+      .map((tag) => ({ tag, version: tag.slice(prefix.length) }))
+      .filter((t) => parseCore(t.version) && /^v?\d+\.\d+\.\d+/.test(t.version))
+    if (!versions.length) continue
+    const stable = versions.filter((t) => !t.version.includes("-"))
+    const pool = stable.length ? stable : versions
+    pool.sort((a, b) => compareVersions(a.version, b.version))
+    const chosen = pool[pool.length - 1]
+    libraries.push({ module: p.module, project: p.rel, latest: chosen.version, tag: chosen.tag })
+  }
+
+  const libByModule = new Map(libraries.map((l) => [l.module, l]))
+  const outdated: SyncDepOutdated[] = []
+  for (const consumer of projects) {
+    for (const req of consumer.requires) {
+      const lib = libByModule.get(req.path)
+      if (!lib || lib.module === consumer.module) continue
+      const requiredCore = req.version.replace(/^v/, "")
+      if (compareVersions(requiredCore, lib.latest) < 0) {
+        outdated.push({ consumer: consumer.rel, module: req.path, required: req.version, latest: lib.latest })
+      }
+    }
+  }
+  outdated.sort((a, b) => a.consumer.localeCompare(b.consumer) || a.module.localeCompare(b.module))
+
+  const updated: string[] = []
+  const errors: string[] = []
+  if (opts.confirm && outdated.length) {
+    const byConsumer = new Map<string, SyncDepOutdated[]>()
+    for (const o of outdated) {
+      if (!byConsumer.has(o.consumer)) byConsumer.set(o.consumer, [])
+      byConsumer.get(o.consumer)!.push(o)
+    }
+    for (const [consumerRel, list] of byConsumer) {
+      const consumerAbs = path.resolve(path.resolve(root), consumerRel)
+      let edited = false
+      for (const o of list) {
+        const edit = await runCapture({
+          program: "go",
+          args: ["mod", "edit", `-require=${o.module}@v${o.latest}`],
+          cwd: consumerAbs,
+          timeoutMs: 30000,
+          signal: opts.signal,
+        })
+        if (edit.spawnError || edit.code !== 0) {
+          errors.push(`${consumerRel}: go mod edit ${o.module} gagal${edit.spawnError ? ` (${edit.spawnError})` : ""}`)
+        } else {
+          edited = true
+          updated.push(`${consumerRel}: ${o.module} -> v${o.latest}`)
+        }
+      }
+      if (edited) {
+        const tidy = await runCapture({
+          program: "go",
+          args: ["mod", "tidy"],
+          cwd: consumerAbs,
+          timeoutMs: 120000,
+          signal: opts.signal,
+        })
+        if (tidy.spawnError || tidy.code !== 0) {
+          errors.push(`${consumerRel}: go mod tidy gagal${tidy.spawnError ? ` (${tidy.spawnError})` : ""}`)
+        }
+      }
+    }
+  }
+
+  return { ok: true, libraries, outdated, updated, errors, scanned_projects: projects.length }
+}
+
 // --- check_release -------------------------------------------------------------
 
 export interface ReleaseCheck {

@@ -17,9 +17,9 @@ npm run typecheck # tsc --noEmit
 Hasil:
 
 ```text
-ℹ tests 19
+ℹ tests 22
 ℹ suites 6
-ℹ pass 19
+ℹ pass 22
 ℹ fail 0
 ```
 
@@ -45,6 +45,15 @@ Tambahan v0.3.0: proyek Go teruji end-to-end lewat fixture
 `internal/version/version.go` — deteksi sumber versi Go benar,
 minor bump menulis `0.4.0` ke file yang sama, reset ke `0.1.0`
 ditolak tanpa `allowDowngrade` dan berhasil dengannya.
+
+Tambahan v0.4.0 (`sync_deps`): fixture fleet library+consumer dengan
+`replace` lokal membuktikan laporan drift tanpa perubahan pada
+mode report, lalu kenaikan require ke tag terbaru + `go mod tidy`
+yang berhasil pada mode confirm; fixture submodule membuktikan tag
+berprefix `ai/vX` dikenali. Di fleet asli mesin pengembangan,
+perbaikan path bind-mount Termux (`git rev-parse --show-prefix` +
+gabungan tag `ls-remote`) membuat pemindaian `/root` menemukan
+8 library dan 8 require usang yang sebelumnya terdeteksi kosong.
 
 Semua test offline (repo git temp, server HTTP lokal, direktori temp)
 — tidak ada push, tag, atau panggilan GitHub sungguhan dalam test;
