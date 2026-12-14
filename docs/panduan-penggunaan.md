@@ -3,10 +3,22 @@
 Dokumentasi lengkap plugin **deployer** untuk OpenCode. Ringkasannya ada
 di [README.md](../README.md).
 
-## Konsep gate dua lapis
+## Mode on/off otomatis
 
-Plugin ini default **on** — keenam tool terdaftar begitu plugin dimuat.
-Tetapi aksi yang keluar ke publik (`deployer_github_release`) digate
+Plugin ini default **on** sebagai plugin, tetapi keenam tool
+`deployer_*` **disembunyikan dari request model secara default** —
+hook `context` mencabutnya dari daftar tool selama sesi belum dalam
+mode rilis, jadi tidak ada beban skema saat coding biasa. Tool muncul
+otomatis begitu niat rilis terdeteksi dari pesan user terakhir
+(*rilis, deploy, publish, terbitkan, bump versi, push tag,
+pre-release*), dan status aktifnya menempel per sesi. Override manual:
+slash command **`/deploy-on`** / **`/deploy-off`**, atau opsi config
+**`forceOn: true`** untuk selalu menampilkan di proyek tertentu.
+`enabled: false` tetap menjadi master switch total.
+
+## Konsep gate publish
+
+Aksi yang keluar ke publik (`deployer_github_release`) digate
 opsi `allowPublish` (default `false`):
 
 - Tanpa `allowPublish: true`, `github_release` selalu membalas
@@ -135,8 +147,9 @@ jalur kembali bila gagal. `executed` selalu `false`.
 
 | Opsi | Default | Keterangan |
 |---|---|---|
-| `enabled` | `true` | `false` = plugin tidak mendaftar tool sama sekali |
+| `enabled` | `true` | `false` = plugin tidak mendaftar tool/command/hook sama sekali |
 | `allowPublish` | `false` | `true` = `github_release` boleh menjalankan `gh` (tetap draft kecuali `draft:false`) |
+| `forceOn` | `false` | `true` = tool selalu tampil tanpa deteksi niat (untuk config proyek khusus rilis) |
 
 Atau pakai installer (folder plugins global terdeteksi otomatis):
 

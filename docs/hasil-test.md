@@ -17,11 +17,17 @@ npm run typecheck # tsc --noEmit
 Hasil:
 
 ```text
-ℹ tests 13
-ℹ suites 5
-ℹ pass 13
+ℹ tests 18
+ℹ suites 6
+ℹ pass 18
 ℹ fail 0
 ```
+
+Konteks v0.2.0: ditambah mode auto on/off ala reviewer — suite
+`auto on/off (context hook)` membuktikan deteksi niat rilis, tool
+tersembunyi saat prompt coding biasa, muncul dan menempel per sesi
+saat niat terdeteksi, `/deploy-off`/`/deploy-on` membalik status
+sesi, dan `forceOn` selalu menampilkan.
 
 Typecheck (`tsc --noEmit`): bersih, tanpa error.
 

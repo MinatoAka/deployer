@@ -11,13 +11,16 @@ import {
 } from "./release.ts"
 
 // Deployer tools: gerbang terakhir dari build ke rilis.
-// Plugin ini default ON (tool baca/lokal langsung pakai), tapi aksi
-// publish ke GitHub digate opsi allowPublish (default false) dan
-// selalu berbentuk draft kecuali diminta eksplisit sebaliknya.
+// Plugin ini default ON, tetapi tool-nya disembunyikan dari request
+// model sampai niat rilis terdeteksi (atau /deploy-on / forceOn) —
+// nol beban skema di sesi biasa. Aksi publish ke GitHub juga digate
+// opsi allowPublish (default false) dan selalu draft kecuali
+// diminta eksplisit sebaliknya.
 
 export interface DeployerOptions {
   enabled: boolean
   allowPublish: boolean
+  forceOn: boolean
 }
 
 export function resolveOptions(raw: Record<string, unknown> | undefined): DeployerOptions {
@@ -25,12 +28,51 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Deploy
   return {
     enabled: o.enabled !== false,
     allowPublish: o.allowPublish === true,
+    forceOn: o.forceOn === true,
   }
+}
+
+const DEPLOY_INTENT =
+  /\b(deploy|release|rilis|publish|terbitkan|pre[-\s]?release|bump\s+versi|versi\s+baru|github\s+release|push\s+tag)\b/i
+
+export function detectDeployIntent(text: string): boolean {
+  return DEPLOY_INTENT.test(text)
+}
+
+function collectText(value: unknown, depth = 0): string {
+  if (depth > 4 || value === null || value === undefined) return ""
+  if (typeof value === "string") return value
+  if (Array.isArray(value)) return value.map((v) => collectText(v, depth + 1)).filter(Boolean).join("\n")
+  if (typeof value === "object") {
+    const o = value as Record<string, unknown>
+    if (typeof o.text === "string" && (o.type === "text" || o.type === "input_text" || o.type === undefined)) {
+      return o.text
+    }
+    return [o.content, o.parts, o.text].map((v) => collectText(v, depth + 1)).filter(Boolean).join("\n")
+  }
+  return ""
+}
+
+/** Ekstrak teks pesan user terakhir dari berbagai bentuk pesan hook. */
+export function extractLatestUserText(messages: unknown): string {
+  if (!Array.isArray(messages)) return ""
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i] as Record<string, unknown> | undefined
+    if (!msg || msg.role !== "user") continue
+    const text = collectText(msg.content ?? msg.parts ?? msg.text)
+    if (text.trim()) return text
+  }
+  return ""
 }
 
 interface State {
   root: string
   options: DeployerOptions
+  activeSessions: Map<string, boolean>
+  storage?: {
+    get?: (key: string) => Promise<unknown>
+    set?: (key: string, value: unknown) => Promise<unknown>
+  }
 }
 
 function jsonResult(output: Record<string, unknown>, metadata?: Record<string, unknown>) {
@@ -176,15 +218,103 @@ export default Plugin.define({
     const options = resolveOptions(ctx.options as Record<string, unknown> | undefined)
     const loc = ctx.location as any
     const root: string = loc?.project?.canonical ?? loc?.directory ?? process.cwd()
-    const state: State = { root: String(root), options }
+    const state: State = {
+      root: String(root),
+      options,
+      activeSessions: new Map(),
+      storage: (ctx as any).storage,
+    }
 
     if (!options.enabled) {
       console.log("[deployer] nonaktif")
       return
     }
-    console.log(`[deployer] aktif (root=${state.root}, allowPublish=${options.allowPublish})`)
+    console.log(
+      `[deployer] aktif (root=${state.root}, allowPublish=${options.allowPublish}, forceOn=${options.forceOn}, tools tersembunyi sampai niat rilis terdeteksi)`,
+    )
 
     const tools = buildTools(state)
+
+    const setActive = async (sessionID: string, value: boolean) => {
+      state.activeSessions.set(sessionID, value)
+      try {
+        await state.storage?.set?.(`active:${sessionID}`, value)
+      } catch {}
+    }
+    const isActive = async (sessionID: string): Promise<boolean> => {
+      if (options.forceOn) return true
+      const local = state.activeSessions.get(sessionID)
+      if (local !== undefined) return local
+      try {
+        const stored = await state.storage?.get?.(`active:${sessionID}`)
+        if (stored === true) {
+          state.activeSessions.set(sessionID, true)
+          return true
+        }
+      } catch {}
+      return false
+    }
+
+    // Sembunyikan tool deployer dari request model kecuali sesi ini
+    // sedang dalam mode rilis (niat terdeteksi, /deploy-on, atau forceOn).
+    try {
+      if (typeof ctx.session?.hook === "function") {
+        await ctx.session.hook("context", async (event: any) => {
+          const sessionID = String(event.sessionID ?? "")
+          let active = await isActive(sessionID)
+          if (!active) {
+            const text = extractLatestUserText(event.messages)
+            if (text && detectDeployIntent(text)) {
+              active = true
+              await setActive(sessionID, true)
+            }
+          }
+          if (!active && event.tools && typeof event.tools === "object") {
+            for (const key of Object.keys(event.tools)) {
+              if (key.startsWith("deployer_")) delete event.tools[key]
+            }
+          }
+        })
+      }
+    } catch (err) {
+      console.error("[deployer] pendaftaran hook context dilewati:", err)
+    }
+
+    // Override manual di dalam sesi: /deploy-on dan /deploy-off.
+    try {
+      if (typeof ctx.command?.transform === "function") {
+        await ctx.command.transform((editor: any) => {
+          editor.add({
+            name: "deploy-on",
+            description: "Aktifkan mode rilis untuk sesi ini (tool deployer_* muncul pada request berikutnya)",
+            execute: async ({ sessionID, prompt, delivery }: any) => {
+              await setActive(String(sessionID), true)
+              await ctx.session.prompt({
+                ...prompt,
+                sessionID,
+                text: `Mode rilis aktif untuk sesi ini. Pakai tool deployer_* (check_release, version, package, github_release, smoke, rollback) untuk menyiapkan rilis.\n${prompt?.text ?? ""}`,
+                delivery,
+              })
+            },
+          })
+          editor.add({
+            name: "deploy-off",
+            description: "Nonaktifkan mode rilis untuk sesi ini (tool deployer_* disembunyikan lagi)",
+            execute: async ({ sessionID, prompt, delivery }: any) => {
+              await setActive(String(sessionID), false)
+              await ctx.session.prompt({
+                ...prompt,
+                sessionID,
+                text: `Mode rilis nonaktif untuk sesi ini. Jangan pakai tool deployer_*.\n${prompt?.text ?? ""}`,
+                delivery,
+              })
+            },
+          })
+        })
+      }
+    } catch (err) {
+      console.error("[deployer] pendaftaran command dilewati:", err)
+    }
 
     await ctx.tool.transform((editor) => {
       editor.namespace({

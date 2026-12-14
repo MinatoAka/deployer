@@ -5,7 +5,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import * as crypto from "node:crypto"
 import { execFileSync } from "node:child_process"
-import plugin, { resolveOptions } from "../src/index.ts"
+import plugin, { detectDeployIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
 import { bumpVersion, detectVersionSources, packageDir, zipBuffer } from "../src/release.ts"
 
 function tempRoot(): string {
@@ -14,10 +14,37 @@ function tempRoot(): string {
 
 async function loadPlugin(root: string, options: Record<string, unknown> = {}) {
   const defs = new Map<string, any>()
+  const commands = new Map<string, any>()
+  const hooks: Record<string, any> = {}
+  const prompts: any[] = []
+  const storageData = new Map<string, unknown>()
   let namespace: any
   const ctx: any = {
     options,
     location: { directory: root, project: { canonical: root } },
+    storage: {
+      get: async (k: string) => storageData.get(k),
+      set: async (k: string, v: unknown) => {
+        storageData.set(k, v)
+      },
+    },
+    session: {
+      hook: async (name: string, cb: any) => {
+        hooks[name] = cb
+        return { dispose: async () => {} }
+      },
+      prompt: async (input: any) => {
+        prompts.push(input)
+      },
+    },
+    command: {
+      transform: async (cb: any) => {
+        cb({
+          add: (def: any) => commands.set(def.name, def),
+        })
+        return { dispose: async () => {} }
+      },
+    },
     tool: {
       transform: async (cb: any) => {
         cb({
@@ -41,7 +68,7 @@ async function loadPlugin(root: string, options: Record<string, unknown> = {}) {
     const res = await def.execute(input, { signal: undefined })
     return typeof res.content === "string" ? JSON.parse(res.content) : res.output
   }
-  return { defs, call }
+  return { defs, commands, hooks, prompts, call }
 }
 
 function gitFixture(): string {
@@ -60,6 +87,81 @@ function gitFixture(): string {
   run("tag", "v0.2.0")
   return root
 }
+
+describe("auto on/off (context hook)", () => {
+  test("detectDeployIntent mengenali frasa rilis Indonesia/Inggris", () => {
+    assert.equal(detectDeployIntent("buatkan rilis v0.2.0"), true)
+    assert.equal(detectDeployIntent("deploy ke production"), true)
+    assert.equal(detectDeployIntent("bump versi minor"), true)
+    assert.equal(detectDeployIntent("push tag dulu"), true)
+    assert.equal(detectDeployIntent("tambahkan fitur login"), false)
+    assert.equal(detectDeployIntent("jalankan testnya"), false)
+  })
+
+  test("extractLatestUserText membaca teks user terakhir", () => {
+    assert.equal(
+      extractLatestUserText([
+        { role: "user", content: [{ type: "text", text: "halo" }] },
+        { role: "assistant", content: [{ type: "text", text: "balas" }] },
+        { role: "user", content: "rilis sekarang" },
+      ]),
+      "rilis sekarang",
+    )
+  })
+
+  test("context hook: tersembunyi saat coding, muncul saat niat rilis, menempel per sesi", async () => {
+    const { hooks } = await loadPlugin(tempRoot())
+    assert.equal(typeof hooks.context, "function")
+    const mk = (sessionID: string, text: string) => ({
+      sessionID,
+      tools: { deployer_check_release: {}, builder_write_file: {} },
+      messages: [{ role: "user", content: [{ type: "text", text }] }],
+    })
+    const coding = mk("s1", "tambahkan fitur login baru")
+    await hooks.context(coding)
+    assert.equal(coding.tools.deployer_check_release, undefined)
+    assert.ok(coding.tools.builder_write_file)
+
+    const release = mk("s1", "siapkan rilis v0.2.0")
+    await hooks.context(release)
+    assert.ok(release.tools.deployer_check_release)
+
+    const sticky = mk("s1", "lanjutkan coding biasa")
+    await hooks.context(sticky)
+    assert.ok(sticky.tools.deployer_check_release)
+
+    const other = mk("s2", "tambahkan fitur login baru")
+    await hooks.context(other)
+    assert.equal(other.tools.deployer_check_release, undefined)
+  })
+
+  test("/deploy-off dan /deploy-on membalik status sesi", async () => {
+    const { hooks, commands, prompts } = await loadPlugin(tempRoot())
+    assert.ok(commands.has("deploy-on"))
+    assert.ok(commands.has("deploy-off"))
+    const mk = (text: string) => ({ sessionID: "s9", tools: { deployer_smoke: {} }, messages: [{ role: "user", content: text }] })
+    await hooks.context(mk("deploy sekarang"))
+    await commands.get("deploy-off").execute({ sessionID: "s9", prompt: { text: "" }, delivery: "steer" })
+    const off = mk("coding biasa")
+    await hooks.context(off)
+    assert.equal(off.tools.deployer_smoke, undefined)
+
+    await commands.get("deploy-on").execute({ sessionID: "s9", prompt: { text: "" }, delivery: "steer" })
+    const on = mk("coding biasa")
+    await hooks.context(on)
+    assert.ok(on.tools.deployer_smoke)
+    assert.ok(prompts.some((p) => String(p.text).includes("Mode rilis aktif")))
+  })
+
+  test("forceOn: tool selalu tampil; resolveOptions default forceOn false", async () => {
+    assert.equal(resolveOptions({}).forceOn, false)
+    assert.equal(resolveOptions({ forceOn: true }).forceOn, true)
+    const { hooks } = await loadPlugin(tempRoot(), { forceOn: true })
+    const ev = { sessionID: "sx", tools: { deployer_smoke: {} }, messages: [{ role: "user", content: "coding biasa" }] }
+    await hooks.context(ev)
+    assert.ok(ev.tools.deployer_smoke)
+  })
+})
 
 describe("wiring + gate publish", () => {
   test("enam tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {

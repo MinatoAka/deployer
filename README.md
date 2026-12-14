@@ -26,11 +26,13 @@ sisi produksi artefak adalah plugin **builder**
 | `deployer_smoke` | Verifikasi URL yang sudah ter-deploy: status HTTP, content-type, CSP, judul halaman, waktu muat. |
 | `deployer_rollback` | Rencana rollback ke tag sebelumnya — langkah konkret, tidak pernah dieksekusi diam-diam. |
 
-Desain gate-nya disengaja dua lapis: plugin ini **default on** untuk
-tool baca/lokal (versi, paket, cek, smoke), tetapi aksi publish keluar
-(`github_release`) hanya jalan bila config-mu menyatakan
-`"allowPublish": true` — dan tetap berbentuk draft kecuali kamu meminta
-`draft: false` secara eksplisit.
+Desain gate-nya disengaja berlapis: plugin ini **default on**, tetapi
+tool `deployer_*` **tersembunyi otomatis** dari request model sampai
+niat rilis terdeteksi dari pesanmu (*rilis, deploy, publish, bump
+versi*…) atau kamu memanggil **`/deploy-on`** — nol beban skema saat
+coding biasa, sama seperti mode reviewer. Aksi publish keluar
+(`github_release`) selain itu digate `"allowPublish": true` dan
+tetap berbentuk draft kecuali kamu meminta `draft: false` eksplisit.
 
 ## Struktur
 
@@ -42,7 +44,7 @@ deployer/
 │   ├── index.ts               Registrasi plugin, 6 tool deployer_*
 │   ├── release.ts             Git/versi/packaging ZIP+SHA256/gh release/smoke/rollback
 │   └── http.ts                Fetch dengan timeout bersama
-├── test/deployer.test.ts      13 test (pure logic + wiring + git fixture + server lokal)
+├── test/deployer.test.ts      18 test (pure logic + wiring + hook auto on/off + git fixture)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

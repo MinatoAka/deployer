@@ -19,6 +19,19 @@ diambil dari `ctx.location.project.canonical`, fallback
 namespace `deployer` sehingga nama efektifnya `deployer_check_release`,
 `deployer_version`, dst. (di Code Mode: `tools.deployer.*`).
 
+## Visibilitas otomatis (auto on/off)
+
+Sama seperti reviewer, tool `deployer_*` terdaftar selalu tetapi hook
+`context` menghapusnya dari `event.tools` pada setiap request agent
+loop kecuali sesi sedang aktif: `forceOn` dari opsi, status aktif per
+sesi (memori + storage plugin, kunci `active:<sessionID>`), atau
+deteksi niat rilis pada pesan user terakhir
+(`detectDeployIntent`). Hasil positif menempel per sesi; slash command
+`/deploy-on` / `/deploy-off` menulis status yang sama lewat
+`ctx.session.prompt`. Yang tidak ada di snapshot request tidak
+dikirim sebagai skema ke model — nol beban token saat coding biasa,
+tanpa perlu mengubah config.
+
 ## Gate publish dua lapis
 
 Keputusan keamanan utama plugin ini ada di `src/index.ts`:

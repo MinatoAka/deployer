@@ -1,5 +1,18 @@
 # Troubleshooting Deployer
 
+## Tool deployer_* tidak terlihat di sesi
+
+Itu perilaku default-nya (tersembunyi sampai mode rilis aktif), bukan
+plugin mati. Penyebab dan jalan keluar:
+
+- **Belum ada niat rilis terdeteksi** — sebutkan dengan jelas
+  ("siapkan rilis v0.2.0", "deploy ini") atau ketik `/deploy-on`.
+- **Sesi ini sebelumnya dimatikan** dengan `/deploy-off` — nyalakan
+  lagi dengan `/deploy-on`.
+- **Di proyek ini selalu tampil**: set `"forceOn": true` pada opsi
+  plugin di config proyeknya.
+- Plugin-nya sendiri mati hanya bila `"enabled": false` di config.
+
 ## github_release: "publish nonaktif"
 
 Gate `allowPublish` belum dibuka. Tambahkan pada opsi entri plugin
