@@ -4,6 +4,8 @@ import * as path from "node:path"
 import {
   bumpVersion,
   checkRelease,
+  ciStatus,
+  ciWait,
   createGithubRelease,
   normalizeTag,
   packageDir,
@@ -336,6 +338,61 @@ function buildTools(state: State) {
     })
   }
 
+  const ciStatusTool = async (input: any, ctx: any) => {
+    const r = await ciStatus(root, {
+      sha: str(input?.sha) || undefined,
+      branch: str(input?.branch) || undefined,
+      signal: ctx?.signal,
+    })
+    if (!r.ok) return jsonResult({ ok: false, found: false, sha: "", branch: "", error: r.error })
+    return jsonResult({
+      ok: true,
+      found: r.found,
+      sha: r.sha,
+      branch: r.branch,
+      ...(r.run
+        ? {
+            run_id: r.run.run_id,
+            status: r.run.status,
+            conclusion: r.run.conclusion ?? "",
+            url: r.run.url ?? "",
+            duration_ms: r.run.duration_ms ?? 0,
+          }
+        : {}),
+    })
+  }
+
+  const ciWaitTool = async (input: any, ctx: any) => {
+    const timeoutMs =
+      typeof input?.timeoutMs === "number" && Number.isFinite(input.timeoutMs)
+        ? Math.min(1800000, Math.max(1000, Math.round(input.timeoutMs)))
+        : undefined
+    const r = await ciWait(root, {
+      sha: str(input?.sha) || undefined,
+      branch: str(input?.branch) || undefined,
+      timeoutMs,
+      signal: ctx?.signal,
+    })
+    if (r.state === "error") return jsonResult({ ok: false, state: "error", error: r.error })
+    return jsonResult({
+      ok: r.ok,
+      state: r.state,
+      sha: r.sha,
+      branch: r.branch,
+      waited_ms: r.waited_ms,
+      ...(r.run
+        ? {
+            run_id: r.run.run_id,
+            status: r.run.status,
+            conclusion: r.run.conclusion ?? "",
+            url: r.run.url ?? "",
+            duration_ms: r.run.duration_ms ?? 0,
+          }
+        : {}),
+      ...(r.error ? { error: r.error } : {}),
+    })
+  }
+
   const releaseTool = async (input: any, ctx: any) => {
     const dryRun = input?.dryRun === true
     if (!options.allowPublish && !dryRun) {
@@ -409,7 +466,7 @@ function buildTools(state: State) {
     })
   }
 
-  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool, ciRace: ciRaceTool, release: releaseTool }
+  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool, ciRace: ciRaceTool, ciStatus: ciStatusTool, ciWait: ciWaitTool, release: releaseTool }
 }
 
 const checkSchema = {
@@ -763,6 +820,72 @@ export default Plugin.define({
         },
         options: { namespace: "deployer", codemode: true },
         execute: tools.ciRace,
+      })
+      editor.add({
+        name: "ci_status",
+        description:
+          "Latest GitHub Actions run status for a commit+branch (defaults: HEAD + current branch), read-only and one-shot. Use to eyeball CI after a normal feature push without the release flow.",
+        input: {
+          type: "object",
+          properties: {
+            sha: { type: "string", description: "Commit SHA (default: HEAD)" },
+            branch: { type: "string", description: "Branch or tag name as headBranch (default: current branch)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            found: { type: "boolean" },
+            sha: { type: "string" },
+            branch: { type: "string" },
+            run_id: { type: "number" },
+            status: { type: "string" },
+            conclusion: { type: "string" },
+            url: { type: "string" },
+            duration_ms: { type: "number" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "deployer", codemode: true },
+        execute: tools.ciStatus,
+      })
+      editor.add({
+        name: "ci_wait",
+        description:
+          "Block until the CI run for a commit+branch completes (default timeout 600s): returns a structured final state — run id, conclusion, duration, URL. On timeout it returns the partial state (state \"timeout\" with the last known run, or \"not_found\") instead of hanging.",
+        input: {
+          type: "object",
+          properties: {
+            sha: { type: "string", description: "Commit SHA (default: HEAD)" },
+            branch: { type: "string", description: "Branch or tag name as headBranch (default: current branch)" },
+            timeoutMs: { type: "integer", minimum: 1000, maximum: 1800000 },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            state: { type: "string" },
+            sha: { type: "string" },
+            branch: { type: "string" },
+            waited_ms: { type: "number" },
+            run_id: { type: "number" },
+            status: { type: "string" },
+            conclusion: { type: "string" },
+            url: { type: "string" },
+            duration_ms: { type: "number" },
+            error: { type: "string" },
+          },
+          required: ["ok", "state"],
+          additionalProperties: true,
+        },
+        options: { namespace: "deployer", codemode: true },
+        execute: tools.ciWait,
       })
       editor.add({
         name: "release",

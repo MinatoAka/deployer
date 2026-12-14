@@ -102,7 +102,50 @@ function findExecutable(name: string): string | undefined {
   return undefined
 }
 
+/** Path .git/index.lock bila ada di repo yang membungkus cwd. */
+export function findGitIndexLock(cwd: string): string | undefined {
+  let dir = path.resolve(cwd)
+  for (;;) {
+    const gitPath = path.join(dir, ".git")
+    try {
+      const st = fs.statSync(gitPath)
+      let gitDir: string | undefined
+      if (st.isDirectory()) gitDir = gitPath
+      else if (st.isFile()) {
+        const m = fs.readFileSync(gitPath, "utf8").match(/^gitdir:\s*(.+)$/m)
+        if (m) gitDir = path.resolve(dir, m[1].trim())
+      }
+      if (gitDir) {
+        const lock = path.join(gitDir, "index.lock")
+        return fs.existsSync(lock) ? lock : undefined
+      }
+    } catch {}
+    const parent = path.dirname(dir)
+    if (parent === dir) return undefined
+    dir = parent
+  }
+}
+
+async function waitForGitIndexLock(cwd: string, signal?: AbortSignal): Promise<string | undefined> {
+  const envTimeout = Number(process.env.DEPLOYER_INDEX_LOCK_TIMEOUT_MS)
+  const timeoutMs = Number.isFinite(envTimeout) && envTimeout >= 100 && envTimeout <= 60000 ? envTimeout : 15000
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const lock = findGitIndexLock(cwd)
+    if (!lock) return undefined
+    if (signal?.aborted) return `dibatalkan saat menunggu ${lock}`
+    if (Date.now() >= deadline) {
+      return `index.lock ada di ${lock} — operasi git lain mungkin sedang berjalan (menunggu ${Math.round(timeoutMs / 1000)}s). Bila tidak ada proses git yang hidup, file itu lock basi: hapus manual lalu coba lagi.`
+    }
+    await new Promise((r) => setTimeout(r, 250))
+  }
+}
+
 async function git(root: string, args: string[], signal?: AbortSignal): Promise<CaptureResult> {
+  const lockError = await waitForGitIndexLock(root, signal)
+  if (lockError) {
+    return { code: null, output: "", timedOut: false, aborted: signal?.aborted ?? false, spawnError: lockError }
+  }
   return runCapture({ program: "git", args, cwd: root, timeoutMs: 30000, signal })
 }
 
@@ -897,7 +940,7 @@ export async function checkRelease(
 
   const repo = await git(root, ["rev-parse", "--is-inside-work-tree"], signal)
   if (repo.code !== 0 || repo.output.trim() !== "true") {
-    push("git_repo", "fail", "root proyek bukan git repository")
+    push("git_repo", "fail", repo.spawnError?.includes("index.lock") ? repo.spawnError : "root proyek bukan git repository")
     return { ok: false, checks }
   }
   push("git_repo", "pass", "di dalam git repository")
@@ -1431,6 +1474,139 @@ export async function createGithubRelease(
   return { ok: true, tag, draft: opts.draft, url, artifacts: opts.artifacts }
 }
 
+// --- CI status/wait ad-hoc -------------------------------------------------------
+
+export interface CiRunInfo {
+  run_id: number
+  status: string
+  conclusion?: string
+  url?: string
+  head_sha: string
+  head_branch: string
+  duration_ms?: number
+}
+
+async function listCiRuns(root: string, signal?: AbortSignal): Promise<{ runs: CiRunInfo[]; error?: string }> {
+  const ghPath = findExecutable("gh")
+  if (!ghPath) return { runs: [], error: "gh tidak ditemukan di PATH" }
+  const r = await runCapture({
+    program: ghPath,
+    args: ["run", "list", "--limit", "30", "--json", "databaseId,status,conclusion,url,headSha,headBranch,startedAt,updatedAt"],
+    cwd: root,
+    timeoutMs: 30000,
+    signal,
+  })
+  if (r.spawnError || r.code !== 0) return { runs: [], error: r.spawnError ?? `gh run list exit ${r.code}` }
+  try {
+    const parsed = JSON.parse(r.output) as any[]
+    const runs: CiRunInfo[] = parsed.map((x) => {
+      const started = x.startedAt ? Date.parse(x.startedAt) : NaN
+      const updated = x.updatedAt ? Date.parse(x.updatedAt) : NaN
+      return {
+        run_id: Number(x.databaseId),
+        status: String(x.status ?? ""),
+        ...(x.conclusion ? { conclusion: String(x.conclusion) } : {}),
+        ...(typeof x.url === "string" ? { url: x.url } : {}),
+        head_sha: String(x.headSha ?? ""),
+        head_branch: String(x.headBranch ?? ""),
+        ...(Number.isFinite(started) && Number.isFinite(updated) && updated > started ? { duration_ms: updated - started } : {}),
+      }
+    })
+    return { runs }
+  } catch {
+    return { runs: [], error: "output gh run list tidak bisa diparse" }
+  }
+}
+
+async function resolveCiTarget(
+  root: string,
+  opts: { sha?: string; branch?: string },
+  signal?: AbortSignal,
+): Promise<{ sha: string; branch: string }> {
+  const sha = (opts.sha ?? "").trim() || (await git(root, ["rev-parse", "HEAD"], signal)).output.trim()
+  const branch =
+    (opts.branch ?? "").trim() || (await git(root, ["branch", "--show-current"], signal)).output.trim()
+  return { sha, branch }
+}
+
+/** Status run CI terakhir untuk sha+branch (default HEAD + branch aktif). */
+export async function ciStatus(
+  root: string,
+  opts: { sha?: string; branch?: string; signal?: AbortSignal } = {},
+): Promise<
+  | { ok: true; found: boolean; sha: string; branch: string; run?: CiRunInfo }
+  | { ok: false; error: string }
+> {
+  const { sha, branch } = await resolveCiTarget(root, opts, opts.signal)
+  if (!sha) return { ok: false, error: "tidak bisa menentukan sha (HEAD tidak terbaca) — beri input sha" }
+  const { runs, error } = await listCiRuns(root, opts.signal)
+  if (error) return { ok: false, error }
+  const run = runs.find((x) => x.head_sha === sha && (branch ? x.head_branch === branch : true))
+  return { ok: true, found: run !== undefined, sha, branch, ...(run ? { run } : {}) }
+}
+
+/**
+ * Blokir sampai run CI (sha+branch) selesai atau timeout. Timeout
+ * mengembalikan status parsial yang jelas (state "timeout" dengan
+ * run terakhir bila sempat terlihat, atau "not_found"), bukan
+ * panggilan menggantung.
+ */
+export async function ciWait(
+  root: string,
+  opts: { sha?: string; branch?: string; timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<
+  | {
+      ok: boolean
+      state: "completed" | "timeout" | "not_found"
+      sha: string
+      branch: string
+      run?: CiRunInfo
+      waited_ms: number
+      error?: string
+    }
+  | { ok: false; state: "error"; error: string }
+> {
+  const { sha, branch } = await resolveCiTarget(root, opts, opts.signal)
+  if (!sha) return { ok: false, state: "error", error: "tidak bisa menentukan sha (HEAD tidak terbaca) — beri input sha" }
+  const timeoutMs = Math.min(1800000, Math.max(1000, Math.round(opts.timeoutMs ?? 600000)))
+  const startedAt = Date.now()
+  const deadline = startedAt + timeoutMs
+  let lastRun: CiRunInfo | undefined
+  for (;;) {
+    const { runs, error } = await listCiRuns(root, opts.signal)
+    if (error) return { ok: false, state: "error", error }
+    const run = runs.find((x) => x.head_sha === sha && (branch ? x.head_branch === branch : true))
+    if (run) {
+      lastRun = run
+      if (run.status === "completed") {
+        return {
+          ok: run.conclusion === "success",
+          state: "completed",
+          sha,
+          branch,
+          run,
+          waited_ms: Date.now() - startedAt,
+        }
+      }
+    }
+    if (opts.signal?.aborted) return { ok: false, state: "error", error: "dibatalkan" }
+    if (Date.now() >= deadline) {
+      return {
+        ok: false,
+        state: lastRun ? "timeout" : "not_found",
+        sha,
+        branch,
+        ...(lastRun ? { run: lastRun } : {}),
+        waited_ms: Date.now() - startedAt,
+        error: lastRun
+          ? `timeout ${timeoutMs}ms — run terakhir masih ${lastRun.status}`
+          : `timeout ${timeoutMs}ms — tidak ada run CI untuk ${branch || "(branch apa pun)"}@${sha.slice(0, 7)}`,
+      }
+    }
+    await new Promise((res) => setTimeout(res, 5000))
+  }
+}
+
 // --- release one-shot: orkestrasi baku dengan gate berurutan ------------------
 
 export interface OrchestrateOptions {
@@ -1580,31 +1756,15 @@ export async function orchestrateRelease(root: string, opts: OrchestrateOptions 
     sha: string,
     headBranch: string,
   ): Promise<{ conclusion: string; url?: string } | { error: string }> => {
-    const ghPath = findExecutable("gh")
-    if (!ghPath) return { error: `${label}: gh tidak ditemukan di PATH` }
-    const timeoutMs = Math.min(1800000, Math.max(10000, opts.ciTimeoutMs ?? 600000))
-    const deadline = Date.now() + timeoutMs
-    for (;;) {
-      const r = await runCapture({
-        program: ghPath,
-        args: ["run", "list", "--limit", "20", "--json", "databaseId,status,conclusion,url,headSha,headBranch"],
-        cwd: root,
-        timeoutMs: 30000,
-        signal: opts.signal,
-      })
-      if (r.code === 0 && !r.spawnError) {
-        try {
-          const runs = JSON.parse(r.output) as any[]
-          const run = runs.find((x) => x.headSha === sha && x.headBranch === headBranch)
-          if (run?.status === "completed") {
-            return { conclusion: String(run.conclusion ?? "unknown"), url: typeof run.url === "string" ? run.url : undefined }
-          }
-        } catch {}
-      }
-      if (opts.signal?.aborted) return { error: `${label}: dibatalkan` }
-      if (Date.now() >= deadline) return { error: `${label}: timeout ${timeoutMs}ms menunggu run CI untuk ${sha.slice(0, 7)}` }
-      await new Promise((res) => setTimeout(res, 10000))
-    }
+    const r = await ciWait(root, {
+      sha,
+      branch: headBranch,
+      timeoutMs: opts.ciTimeoutMs ?? 600000,
+      signal: opts.signal,
+    })
+    if (r.state !== "completed") return { error: `${label}: ${"error" in r && r.error ? r.error : `timeout menunggu run CI untuk ${sha.slice(0, 7)}`}` }
+    const run = "run" in r ? r.run : undefined
+    return { conclusion: run?.conclusion ?? "unknown", url: run?.url }
   }
 
   // 4) Tunggu CI main sebelum publish.

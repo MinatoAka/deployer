@@ -189,6 +189,25 @@ dengan job `go test -race`. Branch default adalah branch aktif, dan
 commit lokal yang belum ter-push dilaporkan sebagai warning karena
 workflow berjalan dari ref remote.
 
+### `deployer_ci_status` `{sha?, branch?}` → `{ok, found, sha, branch, run_id?, status?, conclusion?, url?, duration_ms?}`
+
+Status run CI terakhir untuk satu commit+branch (default: HEAD +
+branch aktif; `branch` boleh nama tag untuk run tag), read-only
+satu panggilan — untuk mengintip CI push fitur biasa tanpa loop
+shell `gh run watch` manual. `found: false` berarti belum ada run
+untuk kombinasi itu.
+
+### `deployer_ci_wait` `{sha?, branch?, timeoutMs?}` → `{ok, state, sha, branch, waited_ms, run_id?, status?, conclusion?, url?, duration_ms?, error?}`
+
+Versi memblokirnya: polling sampai run selesai (default timeout
+600 detik) lalu mengembalikan hasil akhir terstruktur — run id,
+conclusion, durasi run, URL. Timeout menghasilkan status parsial
+yang jelas: `state: "timeout"` beserta run terakhir yang terlihat,
+atau `"not_found"` bila run tak kunjung muncul — tidak pernah
+menggantung tanpa jawaban. Satu panggilan ini menggantikan loop
+shell polling manual agen untuk push biasa. Penungguan di dalam
+`deployer_release` memakai mesin yang sama.
+
 ### `deployer_smoke` `{url}` → `{ok, url, status, load_ms, checks}`
 
 Memuat URL yang sudah ter-deploy (http/https absolut) dan memeriksa:

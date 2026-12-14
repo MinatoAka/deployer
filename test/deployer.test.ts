@@ -6,7 +6,7 @@ import * as path from "node:path"
 import * as crypto from "node:crypto"
 import { execFileSync } from "node:child_process"
 import plugin, { detectDeployIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
-import { bumpVersion, createGithubRelease, detectVersionSources, orchestrateRelease, packageDir, syncDeps, zipBuffer } from "../src/release.ts"
+import { bumpVersion, checkRelease, ciStatus, ciWait, createGithubRelease, detectVersionSources, orchestrateRelease, packageDir, syncDeps, zipBuffer } from "../src/release.ts"
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "deployer-test-"))
@@ -164,7 +164,7 @@ describe("auto on/off (context hook)", () => {
 })
 
 describe("wiring + gate publish", () => {
-  test("sembilan tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
+  test("sebelas tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).allowPublish, false)
     assert.equal(resolveOptions({ allowPublish: true }).allowPublish, true)
@@ -174,6 +174,8 @@ describe("wiring + gate publish", () => {
       [
         "deployer_check_release",
         "deployer_ci_race",
+        "deployer_ci_status",
+        "deployer_ci_wait",
         "deployer_github_release",
         "deployer_package",
         "deployer_release",
@@ -858,5 +860,98 @@ describe("release one-shot: orkestrasi dengan gate", () => {
     assert.ok((r.plan ?? []).some((p) => p.includes("check_release")))
     const tags = execFileSync("git", ["tag", "--list"], { cwd: root, encoding: "utf8" }).trim()
     assert.equal(tags, "")
+  })
+})
+
+describe("ci_status / ci_wait ad-hoc + git index.lock sadar", () => {
+  function ciFixture(): { root: string; sha: string } {
+    const root = tempRoot()
+    const run = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "pipe" })
+    run("init", "-b", "main")
+    run("config", "user.email", "test@example.com")
+    run("config", "user.name", "Test")
+    fs.writeFileSync(path.join(root, "README.md"), "halo\n")
+    run("add", "-A")
+    run("commit", "-m", "awal")
+    const sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim()
+    return { root, sha }
+  }
+
+  function fakeGhCi(parent: string, sha: string, mode: "done" | "running" | "none"): string {
+    const binDir = path.join(parent, "fakebin")
+    fs.mkdirSync(binDir, { recursive: true })
+    const runs =
+      mode === "none"
+        ? "[]"
+        : JSON.stringify([
+            {
+              databaseId: 42,
+              status: mode === "done" ? "completed" : "in_progress",
+              conclusion: mode === "done" ? "success" : null,
+              url: "https://github.com/example/app/actions/runs/42",
+              headSha: sha,
+              headBranch: "main",
+              startedAt: "2026-12-15T00:00:00Z",
+              updatedAt: "2026-12-15T00:03:00Z",
+            },
+          ])
+    fs.writeFileSync(path.join(binDir, "gh"), `#!/bin/sh\ncase "$1 $2" in\n  "run list") echo '${runs}';;\nesac\nexit 0\n`)
+    fs.chmodSync(path.join(binDir, "gh"), 0o755)
+    return binDir
+  }
+
+  async function withFakeGh<T>(root: string, fn: () => Promise<T>): Promise<T> {
+    const prevPath = process.env.PATH
+    process.env.PATH = `${root}:${prevPath ?? ""}`
+    try {
+      return await fn()
+    } finally {
+      process.env.PATH = prevPath
+    }
+  }
+
+  test("ci_status menemukan run selesai untuk HEAD; ci_wait langsung selesai", async () => {
+    const { root, sha } = ciFixture()
+    const binDir = fakeGhCi(root, sha, "done")
+    await withFakeGh(binDir, async () => {
+      const st = await ciStatus(root, {})
+      assert.equal(st.ok, true, JSON.stringify(st))
+      if (st.ok) {
+        assert.equal(st.found, true)
+        assert.equal(st.run?.run_id, 42)
+        assert.equal(st.run?.conclusion, "success")
+        assert.equal(st.run?.duration_ms, 180000)
+      }
+      const w = await ciWait(root, { timeoutMs: 5000 })
+      assert.equal(w.state, "completed", JSON.stringify(w))
+      assert.equal(w.ok, true)
+    })
+  })
+
+  test("ci_wait timeout pada run berjalan menghasilkan state parsial yang jelas", async () => {
+    const { root, sha } = ciFixture()
+    const binDir = fakeGhCi(root, sha, "running")
+    await withFakeGh(binDir, async () => {
+      const w = await ciWait(root, { timeoutMs: 1200 })
+      assert.equal(w.state, "timeout", JSON.stringify(w))
+      assert.equal(w.ok, false)
+      if ("run" in w) assert.equal(w.run?.status, "in_progress")
+    })
+  })
+
+  test("checkRelease dengan index.lock basi: gagal dengan pesan lock yang jelas", async () => {
+    const { root } = ciFixture()
+    fs.writeFileSync(path.join(root, ".git/index.lock"), "")
+    const prev = process.env.DEPLOYER_INDEX_LOCK_TIMEOUT_MS
+    process.env.DEPLOYER_INDEX_LOCK_TIMEOUT_MS = "300"
+    try {
+      const r = await checkRelease(root)
+      assert.equal(r.ok, false)
+      const gitRepo = r.checks.find((c) => c.name === "git_repo")
+      assert.match(gitRepo?.message ?? "", /index\.lock/)
+    } finally {
+      if (prev === undefined) delete process.env.DEPLOYER_INDEX_LOCK_TIMEOUT_MS
+      else process.env.DEPLOYER_INDEX_LOCK_TIMEOUT_MS = prev
+    }
   })
 })
