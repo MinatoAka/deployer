@@ -1518,15 +1518,48 @@ async function listCiRuns(root: string, signal?: AbortSignal): Promise<{ runs: C
   }
 }
 
+/**
+ * Resolusi target CI: sha pendek (7–39 hex) diperpanjang dulu ke full
+ * SHA — dari commit lokal (`git rev-parse <prefix>^{commit}`), lalu
+ * fallback ke daftar run CI pada branch yang headSha-nya berprefix
+ * sama. Prefix yang tak dikenal di keduanya adalah error CEPAT
+ * (bukan bahan polling sampai timeout), karena headSha persis tidak
+ * akan pernah cocok dengan prefix.
+ */
 async function resolveCiTarget(
   root: string,
   opts: { sha?: string; branch?: string },
   signal?: AbortSignal,
-): Promise<{ sha: string; branch: string }> {
-  const sha = (opts.sha ?? "").trim() || (await git(root, ["rev-parse", "HEAD"], signal)).output.trim()
+): Promise<{ sha: string; branch: string } | { error: string }> {
   const branch =
     (opts.branch ?? "").trim() || (await git(root, ["branch", "--show-current"], signal)).output.trim()
-  return { sha, branch }
+  const rawSha = (opts.sha ?? "").trim()
+  if (!rawSha) {
+    const sha = (await git(root, ["rev-parse", "HEAD"], signal)).output.trim()
+    if (!sha) return { error: "tidak bisa menentukan sha (HEAD tidak terbaca) — beri input sha" }
+    return { sha, branch }
+  }
+  if (/^[0-9a-f]{7,39}$/i.test(rawSha)) {
+    const prefix = rawSha.toLowerCase()
+    const local = await git(root, ["rev-parse", `${prefix}^{commit}`], signal)
+    const localSha = local.output.trim().toLowerCase()
+    if (local.code === 0 && /^[0-9a-f]{40}$/.test(localSha)) return { sha: localSha, branch }
+    const { runs, error } = await listCiRuns(root, signal)
+    if (error) return { error }
+    const candidates = [
+      ...new Set(
+        runs
+          .filter((x) => x.head_sha.toLowerCase().startsWith(prefix) && (!branch || x.head_branch === branch))
+          .map((x) => x.head_sha),
+      ),
+    ]
+    if (candidates.length === 1) return { sha: candidates[0], branch }
+    if (candidates.length > 1) {
+      return { error: `sha prefix ambigu: ${rawSha} cocok dengan ${candidates.map((c) => c.slice(0, 7)).join(", ")} — pakai full SHA` }
+    }
+    return { error: `sha prefix tidak dikenal: ${rawSha} (bukan commit lokal, bukan prefix run CI mana pun)` }
+  }
+  return { sha: rawSha, branch }
 }
 
 /** Status run CI terakhir untuk sha+branch (default HEAD + branch aktif). */
@@ -1537,8 +1570,9 @@ export async function ciStatus(
   | { ok: true; found: boolean; sha: string; branch: string; run?: CiRunInfo }
   | { ok: false; error: string }
 > {
-  const { sha, branch } = await resolveCiTarget(root, opts, opts.signal)
-  if (!sha) return { ok: false, error: "tidak bisa menentukan sha (HEAD tidak terbaca) — beri input sha" }
+  const resolved = await resolveCiTarget(root, opts, opts.signal)
+  if ("error" in resolved) return { ok: false, error: resolved.error }
+  const { sha, branch } = resolved
   const { runs, error } = await listCiRuns(root, opts.signal)
   if (error) return { ok: false, error }
   const run = runs.find((x) => x.head_sha === sha && (branch ? x.head_branch === branch : true))
@@ -1566,8 +1600,9 @@ export async function ciWait(
     }
   | { ok: false; state: "error"; error: string }
 > {
-  const { sha, branch } = await resolveCiTarget(root, opts, opts.signal)
-  if (!sha) return { ok: false, state: "error", error: "tidak bisa menentukan sha (HEAD tidak terbaca) — beri input sha" }
+  const resolved = await resolveCiTarget(root, opts, opts.signal)
+  if ("error" in resolved) return { ok: false, state: "error", error: resolved.error }
+  const { sha, branch } = resolved
   const timeoutMs = Math.min(1800000, Math.max(1000, Math.round(opts.timeoutMs ?? 600000)))
   const startedAt = Date.now()
   const deadline = startedAt + timeoutMs
@@ -1671,9 +1706,8 @@ export async function orchestrateRelease(root: string, opts: OrchestrateOptions 
       warnings,
       plan: [
         `deployer_check_release (wajib pass)`,
-        `rebuild + deployer_package -> verifikasi string versi ada di isi paket`,
         `git push origin <branch> + git push origin ${tag} (tag dibuat bila belum ada)`,
-        `tunggu CI push branch hijau (headSha = HEAD)`,
+        `paralel: rebuild + deployer_package lokal (dengan verifikasi string versi) berjalan sementara CI push branch berjalan di server; keduanya harus lulus sebelum publish`,
         `github_release ${tag} ${opts.draft === false ? "(publish langsung)" : "(draft)"} dengan artefak hasil package`,
         `verifikasi daftar aset release hanya berisi artefak rilis ini; laporkan draft yatim`,
         `tunggu CI tag hijau (headSha = commit tag)`,
@@ -1688,24 +1722,8 @@ export async function orchestrateRelease(root: string, opts: OrchestrateOptions 
     return fail("check_release", `gate check_release gagal: ${failed.join("; ")}`, { tag })
   }
 
-  // 2) Rebuild + package + verifikasi versi isi.
-  const version = tag.replace(/^v/, "")
-  const rb = await rebuildProject(root, { command: opts.command, targets: opts.targets, signal: opts.signal })
-  if (!rb.ok) return fail("package", rb.error, { tag })
-  if (rb.warning) warnings.push(rb.warning)
-  const pkg = packageDir(root, opts.dir)
-  if (!pkg.ok) return fail("package", pkg.error, { tag })
-  warnings.push(...pkg.warnings)
-  const isGoProject = fs.existsSync(path.join(root, "go.mod"))
-  if (isGoProject && pkg.warnings.some((w) => w.includes("string versi"))) {
-    return fail(
-      "package",
-      `string versi ${version} tidak ditemukan di biner hasil rebuild — isi paket tidak terverifikasi sebagai versi ini, rilis dihentikan`,
-      { tag, artifact: pkg.artifact, sha256: pkg.sha256 },
-    )
-  }
-
-  // 3) Push branch + tag.
+  // 2) Push branch + tag duluan supaya CI di server mulai berjalan
+  // selagi package lokal dikerjakan (join sebelum publish, langkah 4).
   const branchRun = await git(root, ["branch", "--show-current"], opts.signal)
   const branch = branchRun.output.trim()
   if (!branch || branch === "HEAD") return fail("push", "branch tidak terdeteksi (detached HEAD) — rilis dari branch", { tag })
@@ -1715,42 +1733,22 @@ export async function orchestrateRelease(root: string, opts: OrchestrateOptions 
   const tagCommit = await git(root, ["rev-list", "-n", "1", tag], opts.signal)
   if (tagCommit.code !== 0) {
     const made = await git(root, ["tag", "-a", tag, "-m", `Rilis ${tag}`], opts.signal)
-    if (made.code !== 0) return fail("push", `gagal membuat tag ${tag}`, { tag, artifact: pkg.artifact, sha256: pkg.sha256 })
+    if (made.code !== 0) return fail("push", `gagal membuat tag ${tag}`, { tag })
   } else if (tagCommit.output.trim() !== headSha) {
-    return fail("push", `tag ${tag} sudah ada di commit lain (${tagCommit.output.trim().slice(0, 7)}) bukan HEAD (${headSha.slice(0, 7)})`, {
-      tag,
-      artifact: pkg.artifact,
-      sha256: pkg.sha256,
-    })
+    return fail("push", `tag ${tag} sudah ada di commit lain (${tagCommit.output.trim().slice(0, 7)}) bukan HEAD (${headSha.slice(0, 7)})`, { tag })
   }
   const gitPush = (ref: string) =>
     runCapture({ program: "git", args: ["push", "origin", ref], cwd: root, timeoutMs: 180000, signal: opts.signal })
   const pushBranch = await gitPush(branch)
   if (pushBranch.spawnError || pushBranch.code !== 0) {
-    return fail("push", `git push origin ${branch} gagal${pushBranch.spawnError ? ` (${pushBranch.spawnError})` : ""}`, {
-      tag,
-      artifact: pkg.artifact,
-      sha256: pkg.sha256,
-    })
+    return fail("push", `git push origin ${branch} gagal${pushBranch.spawnError ? ` (${pushBranch.spawnError})` : ""}`, { tag })
   }
   const pushTag = await gitPush(tag)
   if (pushTag.spawnError || pushTag.code !== 0) {
-    return fail("push", `git push origin ${tag} gagal${pushTag.spawnError ? ` (${pushTag.spawnError})` : ""}`, {
-      tag,
-      artifact: pkg.artifact,
-      sha256: pkg.sha256,
-    })
+    return fail("push", `git push origin ${tag} gagal${pushTag.spawnError ? ` (${pushTag.spawnError})` : ""}`, { tag })
   }
 
-  const result: OrchestrateResult = {
-    ok: false,
-    stage: "ci_main",
-    tag,
-    artifact: pkg.artifact,
-    sha256: pkg.sha256,
-    warnings,
-  }
-
+  // CI main mulai menunggu sekarang, berdampingan dengan package lokal.
   const waitCi = async (
     label: string,
     sha: string,
@@ -1766,10 +1764,40 @@ export async function orchestrateRelease(root: string, opts: OrchestrateOptions 
     const run = "run" in r ? r.run : undefined
     return { conclusion: run?.conclusion ?? "unknown", url: run?.url }
   }
+  const ciMainPromise = opts.waitCi === false ? undefined : waitCi("CI main", headSha, branch)
+  // Hindari unhandled rejection bila package gagal duluan dan kita return.
+  ciMainPromise?.catch(() => {})
 
-  // 4) Tunggu CI main sebelum publish.
-  if (opts.waitCi !== false) {
-    const ci = await waitCi("CI main", headSha, branch)
+  // 3) Rebuild + package + verifikasi versi isi — berjalan lokal
+  // selagi CI main berjalan di server (promise CI dari langkah 2).
+  const version = tag.replace(/^v/, "")
+  const rb = await rebuildProject(root, { command: opts.command, targets: opts.targets, signal: opts.signal })
+  if (!rb.ok) return fail("package", rb.error, { tag })
+  if (rb.warning) warnings.push(rb.warning)
+  const pkg = packageDir(root, opts.dir)
+  if (!pkg.ok) return fail("package", pkg.error, { tag })
+  warnings.push(...pkg.warnings)
+  const isGoProject = fs.existsSync(path.join(root, "go.mod"))
+  if (isGoProject && pkg.warnings.some((w) => w.includes("string versi"))) {
+    return fail(
+      "package",
+      `string versi ${version} tidak ditemukan di biner hasil rebuild — isi paket tidak terverifikasi sebagai versi ini, rilis dihentikan (tag sudah ter-push, belum ada yang terbit)`,
+      { tag, artifact: pkg.artifact, sha256: pkg.sha256 },
+    )
+  }
+
+  const result: OrchestrateResult = {
+    ok: false,
+    stage: "ci_main",
+    tag,
+    artifact: pkg.artifact,
+    sha256: pkg.sha256,
+    warnings,
+  }
+
+  // 4) Join: hasilkan CI main yang berjalan paralel dengan package.
+  if (ciMainPromise) {
+    const ci = await ciMainPromise
     if ("error" in ci) return fail("ci_main", ci.error, { tag, artifact: pkg.artifact, sha256: pkg.sha256 })
     result.ci_main = ci.conclusion
     if (ci.conclusion !== "success") {

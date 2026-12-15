@@ -928,6 +928,39 @@ describe("ci_status / ci_wait ad-hoc + git index.lock sadar", () => {
     })
   })
 
+  test("short-SHA (7 char) ter-resolve ke full SHA lokal dan menemukan run yang sama", async () => {
+    const { root, sha } = ciFixture()
+    const binDir = fakeGhCi(root, sha, "done")
+    await withFakeGh(binDir, async () => {
+      const short = sha.slice(0, 7)
+      const st = await ciStatus(root, { sha: short })
+      assert.equal(st.ok, true, JSON.stringify(st))
+      if (st.ok) {
+        assert.equal(st.sha, sha)
+        assert.equal(st.found, true)
+        assert.equal(st.run?.run_id, 42)
+      }
+      const w = await ciWait(root, { sha: short, timeoutMs: 5000 })
+      assert.equal(w.state, "completed", JSON.stringify(w))
+      assert.equal(w.ok, true)
+    })
+  })
+
+  test("sha tak dikenal gagal hitungan detik, bukan membakar timeout polling", async () => {
+    const { root, sha } = ciFixture()
+    const binDir = fakeGhCi(root, sha, "done")
+    await withFakeGh(binDir, async () => {
+      const started = Date.now()
+      const w = await ciWait(root, { sha: "deadbeef", timeoutMs: 60000 })
+      const elapsed = Date.now() - started
+      assert.equal(w.state, "error", JSON.stringify(w))
+      if (w.state === "error") assert.match(w.error, /tidak dikenal/)
+      assert.ok(elapsed < 4000, `elapsed=${elapsed}ms harus < 1 interval polling`)
+      const st = await ciStatus(root, { sha: "deadbeef" })
+      assert.equal(st.ok, false)
+    })
+  })
+
   test("ci_wait timeout pada run berjalan menghasilkan state parsial yang jelas", async () => {
     const { root, sha } = ciFixture()
     const binDir = fakeGhCi(root, sha, "running")

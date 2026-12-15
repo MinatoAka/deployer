@@ -27,7 +27,7 @@ sisi produksi artefak adalah plugin **builder**
 | `deployer_smoke` | Verifikasi URL yang sudah ter-deploy: status HTTP, content-type, CSP, judul halaman, waktu muat. |
 | `deployer_ci_race` | Dispatch workflow race test di GitHub dan tunggu hasilnya — jalur race detector dari mesin yang tidak mendukungnya lokal (VA 39-bit). |
 | `deployer_ci_status` / `deployer_ci_wait` | Status / tunggu-sampai-selesai run CI untuk sha+branch di luar jalur rilis, dengan timeout berstatus parsial yang jelas. |
-| `deployer_release` | Rilis penuh one-shot dengan gate berurutan: check → package terverifikasi → push+tag → CI main hijau → publish → verifikasi aset → CI tag. Digate `allowPublish`, `dryRun` untuk rencana. |
+| `deployer_release` | Rilis penuh one-shot dengan gate berurutan: check → push+tag → package lokal paralel dengan CI main → join → publish → verifikasi aset → CI tag. Digate `allowPublish`, `dryRun` untuk rencana. |
 | `deployer_rollback` | Rencana rollback ke tag sebelumnya — langkah konkret, tidak pernah dieksekusi diam-diam. |
 
 Desain gate-nya disengaja berlapis: plugin ini **default on**, tetapi
@@ -48,7 +48,7 @@ deployer/
 │   ├── index.ts               Registrasi plugin, 6 tool deployer_*
 │   ├── release.ts             Git/versi/packaging ZIP+SHA256/gh release/smoke/rollback
 │   └── http.ts                Fetch dengan timeout bersama
-├── test/deployer.test.ts      40 test (pure logic + wiring + hook auto on/off + git/release fixture + fleet sync + ci race + rebuild package + orkestrasi rilis + ciStatus/ciWait/git-lock)
+├── test/deployer.test.ts      42 test (pure logic + wiring + hook auto on/off + git/release fixture + fleet sync + ci race + rebuild package + orkestrasi rilis paralel + ciStatus/ciWait short-SHA/git-lock)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

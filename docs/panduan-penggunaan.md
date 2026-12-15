@@ -151,13 +151,14 @@ kalau dikerjakan manual adalah sekitar sembilan langkah:
 
 1. `check_release` harus pass (tree bersih, versi konsisten, tag
    belum ada, dst.) — gagal di sini menghentikan semuanya.
-2. Rebuild + package seperti `deployer_package`; khusus proyek Go,
-   string versi wajib ditemukan di isi paket (gate, bukan sekadar
-   warning) agar jebakan zip basi tidak lolos.
-3. Push branch aktif + push tag (tag anotasi dibuat bila belum ada;
+2. Push branch aktif + push tag (tag anotasi dibuat bila belum ada;
    tag yang sudah ada di commit lain ditolak).
-4. Tunggu run CI branch untuk HEAD yang sama sampai hijau
-   (`waitCi: false` melewati kedua penungguan CI).
+3. Secara paralel: rebuild + package lokal di mesin ini (string
+   versi wajib ditemukan di isi paket untuk proyek Go — gate, bukan
+   sekadar warning) sementara CI branch berjalan di server; lalu
+   join — keduanya harus hijau/lulus sebelum publish. Waktu tunggu
+   CI tidak lagi mati menunggu package lokal selesai.
+   (`waitCi: false` melewati kedua penungguan CI.)
 5. Publish dengan artefak hasil package **ini saja** — tunduk pada
    gate `allowPublish` yang sama seperti `github_release`
    (`dryRun` selalu boleh), draft secara default.
@@ -195,7 +196,11 @@ Status run CI terakhir untuk satu commit+branch (default: HEAD +
 branch aktif; `branch` boleh nama tag untuk run tag), read-only
 satu panggilan — untuk mengintip CI push fitur biasa tanpa loop
 shell `gh run watch` manual. `found: false` berarti belum ada run
-untuk kombinasi itu.
+untuk kombinasi itu. Input `sha` boleh berupa prefix pendek
+(7–39 karakter): ia diresolve dulu ke full SHA dari commit lokal,
+fallback ke prefix `headSha` run CI di branch itu; prefix yang tak
+dikenal adalah error cepat (<1 interval polling), bukan bahan
+polling sampai timeout.
 
 ### `deployer_ci_wait` `{sha?, branch?, timeoutMs?}` → `{ok, state, sha, branch, waited_ms, run_id?, status?, conclusion?, url?, duration_ms?, error?}`
 
