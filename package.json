@@ -1,6 +1,6 @@
 {
   "name": "opencode-deployer",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Deployer tools untuk OpenCode: cek kesiapan rilis, bump versi, paket artefak + SHA256, GitHub release (draft, digate allowPublish), smoke test, rencana rollback.",
   "type": "module",
   "license": "MIT",

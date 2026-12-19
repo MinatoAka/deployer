@@ -1,4 +1,7 @@
 import { Plugin } from "@opencode/plugin"
+import { extractLatestUserText } from "./context-text.ts"
+
+export { extractLatestUserText }
 import * as fs from "node:fs"
 import * as path from "node:path"
 import {
@@ -47,31 +50,9 @@ export function detectDeployIntent(text: string): boolean {
   return DEPLOY_INTENT.test(text)
 }
 
-function collectText(value: unknown, depth = 0): string {
-  if (depth > 4 || value === null || value === undefined) return ""
-  if (typeof value === "string") return value
-  if (Array.isArray(value)) return value.map((v) => collectText(v, depth + 1)).filter(Boolean).join("\n")
-  if (typeof value === "object") {
-    const o = value as Record<string, unknown>
-    if (typeof o.text === "string" && (o.type === "text" || o.type === "input_text" || o.type === undefined)) {
-      return o.text
-    }
-    return [o.content, o.parts, o.text].map((v) => collectText(v, depth + 1)).filter(Boolean).join("\n")
-  }
-  return ""
-}
-
-/** Ekstrak teks pesan user terakhir dari berbagai bentuk pesan hook. */
-export function extractLatestUserText(messages: unknown): string {
-  if (!Array.isArray(messages)) return ""
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i] as Record<string, unknown> | undefined
-    if (!msg || msg.role !== "user") continue
-    const text = collectText(msg.content ?? msg.parts ?? msg.text)
-    if (text.trim()) return text
-  }
-  return ""
-}
+// collectText + extractLatestUserText ada di ./context-text.ts — salinan
+// kanonis identik antar-plugin (memory/reviewer/deployer/builder),
+// di-hash oleh test agar tidak drift. Lihat docs/arsitektur.md.
 
 interface State {
   root: string
