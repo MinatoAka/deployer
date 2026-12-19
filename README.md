@@ -8,6 +8,12 @@
 ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Termux-lightgrey)
 [![Support via Saweria](https://img.shields.io/badge/Support-Saweria-orange)](https://saweria.co/AKaAturDompet)
 
+> **English summary:** Release tools for OpenCode: readiness checks, version
+> bumps, artifact packaging with SHA256, gated GitHub releases (draft
+> first), CI race/status helpers, smoke tests, rollback plans, and SQLite
+> maintenance (status + verified backups). Tools stay hidden until release
+> intent is detected. Full documentation below is in Bahasa Indonesia.
+
 Plugin server OpenCode (V2) untuk tahap terakhir dari "build berhasil"
 menjadi "rilis benar-benar keluar": cek kesiapan rilis, bump versi
 konsisten, paket artefak + SHA256, GitHub release (draft dulu, digate
