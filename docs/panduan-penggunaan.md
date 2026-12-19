@@ -57,6 +57,26 @@ yang sudah ada, lalu memverifikasi salinannya dengan `quick_check`.
 Jalankan ini sebelum migrasi manual/CI mengubah skema; migrasi
 sendiri tetap dijalankan pipeline proyekmu, bukan tool ini.
 
+**Kontrak**:
+- *requires* (`database_status`): `db` bila diberikan berada di
+  dalam proyek; tanpanya, maks. 20 file `.db/.sqlite/.sqlite3`
+  hasil penelusuran yang diperiksa.
+- *requires* (`database_backup`): `db` ada di dalam proyek dan
+  dapat dibuka `node:sqlite`.
+- *ensures* (`database_backup`): salinan baru tidak menimpa apa
+  pun, terverifikasi `quick_check` sebelum `ok: true` dilaporkan,
+  dan data sumber tidak diubah oleh `VACUUM INTO`.
+
+**Asumsi & lubang yang diketahui**:
+- Dipercaya: file database lokal dan driver `node:sqlite` bawaan.
+- Status migrasi hanya sebaik tabel tracking-nya: tanpa tabel
+  tracking, semua file migrasi dilaporkan pending apa adanya.
+- `quick_check` bukan `integrity_check` penuh — kerusakan di luar
+  jangkauannya bisa lolos.
+- Tool ini tidak menjalankan migrasi dan tidak membuktikan isi
+  database benar sesudah migrasi manual; backup adalah jaring
+  pengamannya, bukan bukti kebenaran.
+
 ### `deployer_check_release` `{}` → `{ok, checks, version?}`
 
 Preflight tanpa mengubah apa pun. Pemeriksaan berurutan:
