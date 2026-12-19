@@ -124,10 +124,12 @@ yang harus dipertahankan:
 1. **Memory** (`session.hook("context")`) — pertama: prune ringkasan
    compaction → auto-recall (suntik `event.system`) → gating tool
    `memory_*` → ukur budget (dengan cache sidik jari per sesi).
-2. **Reviewer, deployer, builder** (`session.hook("context")`) — deteksi
-   niat dari teks user terakhir, lalu hapus tool berawalnya sendiri dari
-   `event.tools`. Prefix (`reviewer_`, `deployer_`, `builder_`) saling
-   disjoint, jadi urutan di antara ketiganya bebas.
+2. **Reviewer, deployer, builder, writer** (`session.hook("context")`) —
+   deteksi niat dari teks user terakhir, lalu hapus tool berawalnya
+   sendiri dari `event.tools`. Prefix (`reviewer_`, `deployer_`,
+   `builder_`, `writer_`) saling disjoint, jadi urutan di antara
+   keempatnya bebas. Writer hanya terdaftar bila `enabled: true`;
+   `forceOn: true` membuat tool-nya selalu tampil.
 3. **OTF** (`tool.hook("execute.after")`) — terakhir: kompresi output
    tool sesudah semua plugin lain selesai membaca hasil mentah. Builder
    juga membaca output shell mentah di `execute.after` untuk
@@ -135,9 +137,9 @@ yang harus dipertahankan:
    pembacaan itu tetap bekerja meski OTF berjalan duluan.
 
 Helper `extractLatestUserText`/`collectText` adalah satu-satunya kode
-yang disalin antar-plugin (memory, reviewer, deployer, builder) sebagai
-`src/context-text.ts` yang identik dan di-hash oleh test tiap repo —
-ubah hanya lewat keempat repo sekaligus.
+yang disalin antar-plugin (memory, reviewer, deployer, builder, writer)
+sebagai `src/context-text.ts` yang identik dan di-hash oleh test tiap
+repo — ubah hanya lewat kelima repo sekaligus.
 
-Mengubah urutan di atas memerlukan pembaruan kontrak ini di kelima repo
-(otf, memory, reviewer, deployer, builder).
+Mengubah urutan di atas memerlukan pembaruan kontrak ini di keenam repo
+(otf, memory, reviewer, deployer, builder, writer).

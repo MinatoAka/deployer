@@ -1,8 +1,9 @@
 // Helper teks pesan hook — salinan kanonis yang sama di memory, reviewer,
-// deployer, dan builder. File ini identik byte-for-byte di keempat repo dan
-// di-hash oleh test "integrasi context-text" di tiap repo: mengubahnya di
-// satu repo tanpa menyelaraskan tiga repo lain membuat test gagal. Ubah
-// selalu lewat keempat repo sekaligus, lalu perbarui hash di test keempatnya.
+// deployer, builder, dan writer. File ini identik byte-for-byte di kelima
+// repo dan di-hash oleh test "integrasi context-text" di tiap repo:
+// mengubahnya di satu repo tanpa menyelaraskan empat repo lain membuat
+// test gagal. Ubah selalu lewat kelima repo sekaligus, lalu perbarui
+// hash di test kelima repo.
 
 function collectText(value: unknown, depth = 0): string {
   if (depth > 4 || value === null || value === undefined) return ""

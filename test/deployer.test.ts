@@ -16,7 +16,7 @@ describe("integrasi context-text", () => {
   test("salinan context-text.ts identik dengan kanonis antar-plugin", () => {
     // Hash SHA-256 salinan kanonis di memory/reviewer/deployer/builder.
     // Ubah file ini hanya lewat keempat repo sekaligus + perbarui hash di sini.
-    const canonical = "8fe26e2872760a7cb9f31543f39ccbd96e5ab51d574bb8181d010d91455187be"
+    const canonical = "7caa6d6b705b7b9541281f0e5465d6ac80c9c173d4096f0d3171957d97c62fbd"
     const src = fs.readFileSync(new URL("../src/context-text.ts", import.meta.url), "utf8")
     assert.equal(crypto.createHash("sha256").update(src).digest("hex"), canonical)
   })

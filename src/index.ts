@@ -51,7 +51,7 @@ export function detectDeployIntent(text: string): boolean {
 }
 
 // collectText + extractLatestUserText ada di ./context-text.ts — salinan
-// kanonis identik antar-plugin (memory/reviewer/deployer/builder),
+// kanonis identik antar-plugin (memory/reviewer/deployer/builder/writer),
 // di-hash oleh test agar tidak drift. Lihat docs/arsitektur.md.
 
 interface State {
