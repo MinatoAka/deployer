@@ -4,9 +4,10 @@
 
 ```
 src/
-  index.ts     Registrasi plugin V2, 6 tool deployer_*, gate allowPublish
+  index.ts     Registrasi plugin V2, 13 tool deployer_*, gate allowPublish
   release.ts   runCapture (spawn argv), git checks, versi, ZIP+SHA256,
                gh release, smoke URL, rollback plan
+  database.ts  Inspeksi + backup SQLite via node:sqlite, status migrasi
   http.ts      Fetch dengan timeout + AbortSignal bersama
 test/
   deployer.test.ts  Pure logic + wiring + git fixture + server lokal

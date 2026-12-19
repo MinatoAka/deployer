@@ -29,6 +29,8 @@ sisi produksi artefak adalah plugin **builder**
 | `deployer_ci_status` / `deployer_ci_wait` | Status / tunggu-sampai-selesai run CI untuk sha+branch di luar jalur rilis, dengan timeout berstatus parsial yang jelas. |
 | `deployer_release` | Rilis penuh one-shot dengan gate berurutan: check → push+tag → package lokal paralel dengan CI main → join → publish → verifikasi aset → CI tag. Digate `allowPublish`, `dryRun` untuk rencana. |
 | `deployer_rollback` | Rencana rollback ke tag sebelumnya — langkah konkret, tidak pernah dieksekusi diam-diam. |
+| `deployer_database_status` | Inspeksi SQLite proyek tanpa mengubah apa pun: quick_check, journal mode, jumlah baris per tabel, migrasi applied vs pending (dari tabel tracking), statement destruktif di migrasi pending. |
+| `deployer_database_backup` | Backup konsisten satu file database via `VACUUM INTO` (aman untuk WAL hidup), diverifikasi `quick_check`, menolak menimpa. |
 
 Desain gate-nya disengaja berlapis: plugin ini **default on**, tetapi
 tool `deployer_*` **tersembunyi otomatis** dari request model sampai
@@ -45,10 +47,11 @@ deployer/
 ├── .github/workflows/ci.yml   CI: test + typecheck
 ├── docs/                      Dokumentasi lengkap (lihat bawah)
 ├── src/
-│   ├── index.ts               Registrasi plugin, 6 tool deployer_*
+│   ├── index.ts               Registrasi plugin, 13 tool deployer_*
 │   ├── release.ts             Git/versi/packaging ZIP+SHA256/gh release/smoke/rollback
+│   ├── database.ts            Inspeksi + backup SQLite (node:sqlite), status migrasi
 │   └── http.ts                Fetch dengan timeout bersama
-├── test/deployer.test.ts      42 test (pure logic + wiring + hook auto on/off + git/release fixture + fleet sync + ci race + rebuild package + orkestrasi rilis paralel + ciStatus/ciWait short-SHA/git-lock)
+├── test/deployer.test.ts      45 test (pure logic + wiring + hook auto on/off + git/release fixture + fleet sync + ci race + rebuild package + orkestrasi rilis paralel + ciStatus/ciWait short-SHA/git-lock + database status/backup)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

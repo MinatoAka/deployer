@@ -35,6 +35,27 @@ sendiri lewat panggilan tool.
 
 ## Tool
 
+### `deployer_database_status` `{db?}` → `{ok, databases, migrations, summary}`
+
+Inspeksi SQLite tanpa mengubah apa pun (node:sqlite bawaan):
+`quick_check`, journal mode, ukuran halaman/freelist, jumlah baris
+per tabel (maks. 50 tabel), dan daftar versi dari tabel tracking
+(`schema_migrations`/`_migrations`/`migrations`/`schema_version`)
+bila ada. File `.sql` di direktori `migrations`/`schema` dilaporkan
+sebagai applied/pending terhadap tracking itu, dan statement
+destruktif (DROP/TRUNCATE/DELETE/UPDATE tanpa WHERE, ALTER DROP)
+di migrasi pending ditandai. Dengan `db`, hanya satu file itu yang
+diperiksa.
+
+### `deployer_database_backup` `{db}` → `{ok, backup_path, bytes, quick_check}`
+
+Backup konsisten via `VACUUM INTO` ke file bernama
+`<nama>-backup-<timestamp>.db` di direktori yang sama — aman
+dijalankan saat database WAL sedang hidup, menolak menimpa file
+yang sudah ada, lalu memverifikasi salinannya dengan `quick_check`.
+Jalankan ini sebelum migrasi manual/CI mengubah skema; migrasi
+sendiri tetap dijalankan pipeline proyekmu, bukan tool ini.
+
 ### `deployer_check_release` `{}` → `{ok, checks, version?}`
 
 Preflight tanpa mengubah apa pun. Pemeriksaan berurutan:

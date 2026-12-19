@@ -4,6 +4,7 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import * as crypto from "node:crypto"
+import { DatabaseSync } from "node:sqlite"
 import { execFileSync } from "node:child_process"
 import plugin, { detectDeployIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
 import { bumpVersion, checkRelease, ciStatus, ciWait, createGithubRelease, detectVersionSources, orchestrateRelease, packageDir, syncDeps, zipBuffer } from "../src/release.ts"
@@ -174,7 +175,7 @@ describe("auto on/off (context hook)", () => {
 })
 
 describe("wiring + gate publish", () => {
-  test("sebelas tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
+  test("tiga belas tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).allowPublish, false)
     assert.equal(resolveOptions({ allowPublish: true }).allowPublish, true)
@@ -186,6 +187,8 @@ describe("wiring + gate publish", () => {
         "deployer_ci_race",
         "deployer_ci_status",
         "deployer_ci_wait",
+        "deployer_database_backup",
+        "deployer_database_status",
         "deployer_github_release",
         "deployer_package",
         "deployer_release",
@@ -325,6 +328,51 @@ describe("wiring + gate publish", () => {
     } finally {
       process.env.PATH = prevPath
     }
+  })
+})
+
+describe("database status + backup", () => {
+  test("status: quick_check, tabel, migrasi applied/pending + destruktif terdeteksi", async () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "migrations"), { recursive: true })
+    const db = new DatabaseSync(path.join(root, "app.db"))
+    db.exec("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)")
+    db.exec("INSERT INTO users(name) VALUES ('a'), ('b')")
+    db.exec("CREATE TABLE schema_migrations (version TEXT PRIMARY KEY)")
+    db.exec("INSERT INTO schema_migrations(version) VALUES ('001')")
+    db.close()
+    fs.writeFileSync(path.join(root, "migrations", "001_init.sql"), "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT);\n")
+    fs.writeFileSync(path.join(root, "migrations", "002_drop_legacy.sql"), "DROP TABLE legacy_sessions;\n")
+    const { call } = await loadPlugin(root)
+    const out = await call("deployer_database_status", {})
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.equal(out.databases[0].quick_check, "ok")
+    assert.ok(out.databases[0].tables.some((t: any) => t.name === "users" && t.rows === 2))
+    const mig = Object.fromEntries(out.migrations.map((m: any) => [m.version, m]))
+    assert.equal(mig["001"].applied, true)
+    assert.equal(mig["002"].applied, false)
+    assert.ok(mig["002"].destructive.some((d: any) => d.type === "destructive_ddl"))
+    assert.equal(out.summary.migrations_pending, 1)
+    assert.equal(out.summary.destructive_pending, 1)
+  })
+
+  test("backup: VACUUM INTO konsisten, terverifikasi, dan menolak db hilang", async () => {
+    const root = tempRoot()
+    const db = new DatabaseSync(path.join(root, "app.db"))
+    db.exec("CREATE TABLE candles (id INTEGER PRIMARY KEY, close REAL)")
+    db.exec("INSERT INTO candles(close) VALUES (1.5), (2.5)")
+    db.close()
+    const { call } = await loadPlugin(root)
+    const out = await call("deployer_database_backup", { db: "app.db" })
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.match(out.backup_path, /app-backup-.*\.db$/)
+    assert.equal(out.quick_check, "ok")
+    const verify = new DatabaseSync(path.join(root, out.backup_path), { readOnly: true })
+    const row = verify.prepare("SELECT count(*) AS c FROM candles").get() as any
+    verify.close()
+    assert.equal(row.c, 2)
+    const missing = await call("deployer_database_backup", { db: "tidak-ada.db" })
+    assert.equal(missing.ok, false)
   })
 })
 

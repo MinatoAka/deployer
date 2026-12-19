@@ -20,6 +20,7 @@ import {
   orchestrateRelease,
   rebuildProject,
 } from "./release.ts"
+import { backupDatabase, databaseStatus } from "./database.ts"
 
 // Deployer tools: gerbang terakhir dari build ke rilis.
 // Plugin ini default ON, tetapi tool-nya disembunyikan dari request
@@ -44,7 +45,7 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Deploy
 }
 
 const DEPLOY_INTENT =
-  /\b(deploy|release|rilis|publish|terbitkan|pre[-\s]?release|bump\s+versi|versi\s+baru|github\s+release|push\s+tag|race|ci)\b/i
+  /\b(deploy|release|rilis|publish|terbitkan|pre[-\s]?release|bump\s+versi|versi\s+baru|github\s+release|push\s+tag|race|ci|database|sqlite|migrasi|backup\s+(db|database))\b/i
 
 export function detectDeployIntent(text: string): boolean {
   return DEPLOY_INTENT.test(text)
@@ -447,7 +448,18 @@ function buildTools(state: State) {
     })
   }
 
-  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool, ciRace: ciRaceTool, ciStatus: ciStatusTool, ciWait: ciWaitTool, release: releaseTool }
+  const databaseStatusTool = async (input: any) => {
+    const db = typeof input?.db === "string" && input.db.trim() ? input.db.trim() : undefined
+    return jsonResult({ ...databaseStatus(root, db) })
+  }
+
+  const databaseBackupTool = async (input: any) => {
+    const db = typeof input?.db === "string" ? input.db.trim() : ""
+    if (!db) return jsonResult({ ok: false, error: "db wajib diisi (path file .db/.sqlite di dalam proyek)" })
+    return jsonResult({ ...backupDatabase(root, db) })
+  }
+
+  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool, ciRace: ciRaceTool, ciStatus: ciStatusTool, ciWait: ciWaitTool, release: releaseTool, databaseStatus: databaseStatusTool, databaseBackup: databaseBackupTool }
 }
 
 const checkSchema = {
@@ -589,6 +601,47 @@ export default Plugin.define({
         },
         options: { namespace: "deployer", codemode: true },
         execute: tools.checkRelease,
+      })
+      editor.add({
+        name: "database_status",
+        description:
+          "Inspect project SQLite databases and migration files without changing anything: quick_check, journal mode, table row counts, applied vs pending migrations (from tracking tables), destructive statements in pending migrations.",
+        input: {
+          type: "object",
+          properties: {
+            db: { type: "string", description: "Single database file to inspect (default: all discovered in project)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: { ok: { type: "boolean" } },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "deployer", codemode: true },
+        execute: tools.databaseStatus,
+      })
+      editor.add({
+        name: "database_backup",
+        description:
+          "Create a consistent timestamped backup of a SQLite database via VACUUM INTO (safe on a live WAL database), then verify the copy with quick_check. Refuses to overwrite.",
+        input: {
+          type: "object",
+          properties: {
+            db: { type: "string", description: "Database file inside the project, e.g. app.db" },
+          },
+          required: ["db"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: { ok: { type: "boolean" } },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "deployer", codemode: true },
+        execute: tools.databaseBackup,
       })
       editor.add({
         name: "version",
