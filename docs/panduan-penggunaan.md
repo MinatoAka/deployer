@@ -5,13 +5,14 @@ di [README.md](../README.md).
 
 ## Mode on/off otomatis
 
-Plugin ini default **on** sebagai plugin, tetapi keenam tool
+Plugin ini default **on** sebagai plugin, tetapi ketiga belas tool
 `deployer_*` **disembunyikan dari request model secara default** —
 hook `context` mencabutnya dari daftar tool selama sesi belum dalam
 mode rilis, jadi tidak ada beban skema saat coding biasa. Tool muncul
 otomatis begitu niat rilis terdeteksi dari pesan user terakhir
 (*rilis, deploy, publish, terbitkan, bump versi, push tag,
-pre-release*), dan status aktifnya menempel per sesi. Override manual:
+pre-release*, serta *database/sqlite/migrasi/backup db* untuk tool
+database), dan status aktifnya menempel per sesi. Override manual:
 slash command **`/deploy-on`** / **`/deploy-off`**, atau opsi config
 **`forceOn: true`** untuk selalu menampilkan di proyek tertentu.
 `enabled: false` tetap menjadi master switch total.
