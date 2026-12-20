@@ -22,6 +22,7 @@ import {
 } from "./release.ts"
 import { backupDatabase, databaseStatus } from "./database.ts"
 import { pruneOpencodeLog } from "./log-prune.ts"
+import { CACHE_TARGET_NAMES, pruneCaches, storageStatus, type CacheTargetName } from "./storage.ts"
 
 // Deployer tools: gerbang terakhir dari build ke rilis.
 // Plugin ini default ON, tetapi tool-nya disembunyikan dari request
@@ -52,7 +53,7 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Deploy
 }
 
 const DEPLOY_INTENT =
-  /\b(deploy|release|rilis|publish|terbitkan|pre[-\s]?release|bump\s+versi|versi\s+baru|github\s+release|push\s+tag|race|ci|database|sqlite|migrasi|backup\s+(db|database))\b|opencode\.log|\b(prune|pangkas|bersihkan|cleanup)\b.{0,30}\blog\b|\blog\b.{0,30}\b(prune|pangkas|bersihkan)\b/i
+  /\b(deploy|release|rilis|publish|terbitkan|pre[-\s]?release|bump\s+versi|versi\s+baru|github\s+release|push\s+tag|race|ci|database|sqlite|migrasi|backup\s+(db|database))\b|opencode\.log|\b(prune|pangkas|bersihkan|cleanup)\b.{0,30}\blog\b|\blog\b.{0,30}\b(prune|pangkas|bersihkan)\b|\b(storage|penyimpanan)\b.{0,20}\b(penuh|habis|gede|besar|doctor|audit|bersih|prune)\b|\b(bersihkan|prune|sapukan|cleanup)\b.{0,20}\bcache\b|\bcache\b.{0,20}\b(bersih|prune|clean|penuh)\b/i
 
 export function detectDeployIntent(text: string): boolean {
   return DEPLOY_INTENT.test(text)
@@ -466,6 +467,31 @@ function buildTools(state: State) {
     return jsonResult({ ...backupDatabase(root, db) })
   }
 
+  const storageStatusTool = async () => {
+    return jsonResult({ ...storageStatus() })
+  }
+
+  const cachePruneTool = async (input: any) => {
+    let targets: CacheTargetName[] | undefined
+    if (input?.targets !== undefined) {
+      const valid =
+        Array.isArray(input.targets) &&
+        input.targets.length > 0 &&
+        input.targets.every((t: unknown) => typeof t === "string" && (CACHE_TARGET_NAMES as string[]).includes(t.trim()))
+      if (!valid) {
+        return jsonResult({
+          ok: false,
+          confirm: input?.confirm === true,
+          targets: [],
+          freed_bytes: 0,
+          error: `targets harus subset dari ${CACHE_TARGET_NAMES.join(", ")}`,
+        })
+      }
+      targets = [...new Set(input.targets.map((t: string) => t.trim()))] as CacheTargetName[]
+    }
+    return jsonResult({ ...pruneCaches({ confirm: input?.confirm === true, targets }) })
+  }
+
   const logPruneTool = async (input: any) => {
     const r = pruneOpencodeLog({
       path: typeof input?.path === "string" && input.path.trim() ? input.path.trim() : undefined,
@@ -476,7 +502,7 @@ function buildTools(state: State) {
     return jsonResult({ ...r })
   }
 
-  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool, ciRace: ciRaceTool, ciStatus: ciStatusTool, ciWait: ciWaitTool, release: releaseTool, databaseStatus: databaseStatusTool, databaseBackup: databaseBackupTool, logPrune: logPruneTool }
+  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool, ciRace: ciRaceTool, ciStatus: ciStatusTool, ciWait: ciWaitTool, release: releaseTool, databaseStatus: databaseStatusTool, databaseBackup: databaseBackupTool, logPrune: logPruneTool, storageStatus: storageStatusTool, cachePrune: cachePruneTool }
 }
 
 const checkSchema = {
@@ -708,6 +734,45 @@ export default Plugin.define({
         },
         options: { namespace: "deployer", codemode: true },
         execute: tools.logPrune,
+      })
+      editor.add({
+        name: "storage_status",
+        description:
+          "Read-only storage doctor: byte breakdown of ~/.cache, ~/.npm, opencode data, the rest of home, and the Termux prefix, with top entries per target. Never follows symlinks or bind mounts (a proot-distro Ubuntu rootfs measures only its own usr/var/root/tmp subdirs, not the Android /data bind inside it).",
+        input: { type: "object", properties: {}, additionalProperties: false },
+        output: {
+          type: "object",
+          properties: { ok: { type: "boolean" } },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "deployer", codemode: true },
+        execute: tools.storageStatus,
+      })
+      editor.add({
+        name: "cache_prune",
+        description:
+          "Clear allowlisted cache directories (default: go-build, npm, pip; optional: opencode-cache, gem, proot-tmp) and report freed bytes. Without confirm:true it only reports what would be freed. Refuses symlink targets and anything outside home (or the Termux prefix for proot-tmp).",
+        input: {
+          type: "object",
+          properties: {
+            confirm: { type: "boolean", description: "Actually delete cache contents (default false: report only)" },
+            targets: {
+              type: "array",
+              items: { type: "string", enum: [...CACHE_TARGET_NAMES] },
+              description: "Cache targets to prune (default: go-build, npm, pip)",
+            },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: { ok: { type: "boolean" } },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "deployer", codemode: true },
+        execute: tools.cachePrune,
       })
       editor.add({
         name: "version",

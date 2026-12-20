@@ -91,6 +91,25 @@ menjalankan prune yang sama otomatis sekali tiap plugin dimuat dengan
 ambang tersebut; `0` (default) mematikan auto-prune dan tool manual
 tetap bisa dipanggil kapan pun.
 
+### `deployer_storage_status` `{}` → `{ok, targets, total_bytes, note}`
+
+Doctor storage read-only: rincian byte `~/.cache`, `~/.npm`, data
+opencode, sisa home, dan prefix Termux dengan entri terbesar
+masing-masing. Symlink dan bind-mount tidak diikuti: rootfs
+proot-distro hanya mengukur subdirektori containernya sendiri
+(`usr`, `var`, `root`, `home`, `tmp`, `opt`, `etc`) — bind ke
+`/data` Android di dalamnya sengaja dilewati agar tidak terbaca
+sebagai konsumsi container.
+
+### `deployer_cache_prune` `{confirm?, targets?}` → `{ok, confirm, targets, freed_bytes}`
+
+Membersihkan isi direktori cache allowlist (default: `go-build`,
+`npm`, `pip`; opsional `opencode-cache`, `gem`, `proot-tmp`) dan
+melaporkan byte yang dibebaskan per target. Tanpa `confirm: true`
+hanya laporan (`freed_bytes` = yang akan dibebaskan). Target yang
+berupa symlink atau di luar home/prefix ditolak; file di luar
+allowlist tidak disentuh.
+
 ### `deployer_check_release` `{}` → `{ok, checks, version?}`
 
 Preflight tanpa mengubah apa pun. Pemeriksaan berurutan:

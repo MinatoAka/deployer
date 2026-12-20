@@ -175,7 +175,7 @@ describe("auto on/off (context hook)", () => {
 })
 
 describe("wiring + gate publish", () => {
-  test("empat belas tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
+  test("enam belas tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).allowPublish, false)
     assert.equal(resolveOptions({ allowPublish: true }).allowPublish, true)
@@ -183,6 +183,7 @@ describe("wiring + gate publish", () => {
     assert.deepEqual(
       [...defs.keys()].sort(),
       [
+        "deployer_cache_prune",
         "deployer_check_release",
         "deployer_ci_race",
         "deployer_ci_status",
@@ -195,6 +196,7 @@ describe("wiring + gate publish", () => {
         "deployer_release",
         "deployer_rollback",
         "deployer_smoke",
+        "deployer_storage_status",
         "deployer_sync_deps",
         "deployer_version",
       ],
@@ -374,6 +376,109 @@ describe("database status + backup", () => {
     assert.equal(row.c, 2)
     const missing = await call("deployer_database_backup", { db: "tidak-ada.db" })
     assert.equal(missing.ok, false)
+  })
+})
+
+describe("storage doctor + cache prune", () => {
+  async function storageFixture() {
+    const home = tempRoot()
+    const write = (rel: string, size: number) => {
+      const abs = path.join(home, rel)
+      fs.mkdirSync(path.dirname(abs), { recursive: true })
+      fs.writeFileSync(abs, "x".repeat(size))
+      return abs
+    }
+    write(".cache/go-build/a.bin", 1000)
+    write(".cache/pip/p.bin", 200)
+    write(".cache/other/keep.txt", 50)
+    write(".npm/_cacache/c.bin", 300)
+    write(".npm/_npx/n.bin", 100)
+    write(".npm/keep.txt", 10)
+    write(".local/share/opencode/log/opencode.log", 40)
+    // Symlink ke korban di luar home: tidak boleh diikuti/diukur.
+    const victim = tempRoot()
+    fs.writeFileSync(path.join(victim, "big.bin"), "y".repeat(5000))
+    fs.symlinkSync(victim, path.join(home, "linkdir"), "dir")
+    const { storageStatus, pruneCaches } = await import("../src/storage.ts")
+    const roots = {
+      home,
+      cacheHome: path.join(home, ".cache"),
+      dataHome: path.join(home, ".local", "share", "opencode"),
+      prefix: "",
+    }
+    return { home, victim, roots, storageStatus, pruneCaches }
+  }
+
+  test("status: rincian per target tanpa double-count, symlink tidak diikuti", async () => {
+    const { roots, storageStatus } = await storageFixture()
+    const s = storageStatus(roots)
+    assert.equal(s.ok, true)
+    // cache 1250 + npm 410 + opencode-data 40 + home-lain 0 (linkdir dilewati)
+    assert.equal(s.total_bytes, 1700, JSON.stringify(s.targets))
+    const cache = s.targets.find((t: any) => t.label === "cache")
+    assert.ok(cache)
+    assert.equal(cache.bytes, 1250)
+    assert.equal(cache.entries[0].name, "go-build")
+  })
+
+  test("status: prefix proot hanya mengukur subdir container sendiri, bukan bind /data", async () => {
+    const prefix = tempRoot()
+    const write = (rel: string, size: number) => {
+      const abs = path.join(prefix, rel)
+      fs.mkdirSync(path.dirname(abs), { recursive: true })
+      fs.writeFileSync(abs, "z".repeat(size))
+    }
+    write("lib/lib.bin", 10)
+    write("var/lib/proot-distro/containers/ubuntu/rootfs/usr/u.bin", 700)
+    write("var/lib/proot-distro/containers/ubuntu/rootfs/root/r.bin", 300)
+    write("var/lib/proot-distro/containers/ubuntu/rootfs/tmp/t.bin", 60)
+    write("var/lib/proot-distro/containers/ubuntu/rootfs/data/android.bin", 99999)
+    const empty = tempRoot()
+    const { storageStatus } = await import("../src/storage.ts")
+    const s = storageStatus({ home: empty, cacheHome: path.join(empty, ".cache"), dataHome: path.join(empty, "opencode"), prefix })
+    const termux = s.targets.find((t: any) => t.label === "termux-prefix")
+    assert.ok(termux)
+    assert.equal(termux.bytes, 1070, JSON.stringify(termux))
+  })
+
+  test("prune: tanpa confirm hanya laporan; dengan confirm hanya isi allowlist yang hilang", async () => {
+    const { home, roots, pruneCaches } = await storageFixture()
+    const dry = pruneCaches({ roots })
+    assert.equal(dry.ok, true)
+    assert.equal(dry.confirm, false)
+    assert.equal(dry.freed_bytes, 1600, JSON.stringify(dry.targets))
+    assert.ok(dry.targets.every((t: any) => t.pruned === false))
+    assert.equal(fs.statSync(path.join(home, ".cache/go-build/a.bin")).size, 1000)
+
+    const real = pruneCaches({ roots, confirm: true })
+    assert.equal(real.ok, true, JSON.stringify(real))
+    assert.equal(real.freed_bytes, 1600)
+    assert.deepEqual(fs.readdirSync(path.join(home, ".cache/go-build")), [])
+    assert.deepEqual(fs.readdirSync(path.join(home, ".npm/_cacache")), [])
+    assert.equal(fs.existsSync(path.join(home, ".cache/pip/p.bin")), false)
+    // Di luar allowlist tidak disentuh.
+    assert.equal(fs.readFileSync(path.join(home, ".cache/other/keep.txt"), "utf8").length, 50)
+    assert.equal(fs.readFileSync(path.join(home, ".npm/keep.txt"), "utf8").length, 10)
+  })
+
+  test("prune: target symlink ditolak, korban utuh", async () => {
+    const { home, victim, roots, pruneCaches } = await storageFixture()
+    fs.rmSync(path.join(home, ".cache/go-build"), { recursive: true, force: true })
+    fs.symlinkSync(victim, path.join(home, ".cache/go-build"), "dir")
+    const r = pruneCaches({ roots, confirm: true, targets: ["go-build"] })
+    assert.equal(r.ok, false)
+    assert.match(r.targets[0].error ?? "", /symlink/)
+    assert.equal(fs.statSync(path.join(victim, "big.bin")).size, 5000)
+  })
+
+  test("tool terdaftar dan intent storage/cache dikenali", async () => {
+    assert.equal(detectDeployIntent("storage penuh nih, cek yang gede"), true)
+    assert.equal(detectDeployIntent("bersihkan cache go-build dulu"), true)
+    assert.equal(detectDeployIntent("tambahkan fitur login"), false)
+    const { call } = await loadPlugin(tempRoot())
+    const bad = await call("deployer_cache_prune", { targets: ["sembarang"] })
+    assert.equal(bad.ok, false)
+    assert.match(bad.error, /targets harus subset/)
   })
 })
 
