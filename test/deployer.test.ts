@@ -175,7 +175,7 @@ describe("auto on/off (context hook)", () => {
 })
 
 describe("wiring + gate publish", () => {
-  test("tiga belas tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
+  test("empat belas tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).allowPublish, false)
     assert.equal(resolveOptions({ allowPublish: true }).allowPublish, true)
@@ -190,6 +190,7 @@ describe("wiring + gate publish", () => {
         "deployer_database_backup",
         "deployer_database_status",
         "deployer_github_release",
+        "deployer_log_prune",
         "deployer_package",
         "deployer_release",
         "deployer_rollback",
@@ -373,6 +374,87 @@ describe("database status + backup", () => {
     assert.equal(row.c, 2)
     const missing = await call("deployer_database_backup", { db: "tidak-ada.db" })
     assert.equal(missing.ok, false)
+  })
+})
+
+describe("log prune (opencode.log)", () => {
+  function logFixture(): { root: string; log: string; content: string } {
+    const root = tempRoot()
+    const lines = Array.from({ length: 100 }, (_, i) => `line-${String(i).padStart(3, "0")} ${"x".repeat(20)}`)
+    const content = lines.join("\n") + "\n"
+    const log = path.join(root, "opencode.log")
+    fs.writeFileSync(log, content)
+    return { root, log, content }
+  }
+
+  test("di bawah ambang: tidak disentuh; di atas ambang: ekor terakhir dipertahankan utuh sebaris, inode sama", async () => {
+    const { root, log, content } = logFixture()
+    const ino = fs.statSync(log).ino
+    const { pruneOpencodeLog } = await import("../src/log-prune.ts")
+    const small = pruneOpencodeLog({ path: log, maxBytes: content.length + 1, keepBytes: 100 })
+    assert.equal(small.ok, true)
+    assert.equal(small.pruned, false)
+    assert.equal(fs.readFileSync(log, "utf8"), content)
+
+    const r = pruneOpencodeLog({ path: log, maxBytes: 1000, keepBytes: 300 })
+    assert.equal(r.ok, true, JSON.stringify(r))
+    assert.equal(r.pruned, true)
+    assert.ok(r.bytes_after <= 300)
+    assert.ok(r.freed_bytes > 0)
+    const after = fs.readFileSync(log, "utf8")
+    assert.ok(after.startsWith("line-"), "potongan pertama harus awal baris utuh, bukan baris terpenggal")
+    assert.ok(after.endsWith("line-099 " + "x".repeat(20) + "\n"))
+    assert.equal(fs.statSync(log).ino, ino, "inode harus sama (in-place, fd server hidup tidak yatim)")
+  })
+
+  test("dryRun tidak mengubah file; path di luar home/tmpdir dan file hilang ditolak", async () => {
+    const { root, log, content } = logFixture()
+    const { call } = await loadPlugin(root)
+    const dry = await call("deployer_log_prune", { path: log, maxBytes: 1000, keepBytes: 300, dryRun: true })
+    assert.equal(dry.ok, true)
+    assert.equal(dry.pruned, false)
+    assert.equal(dry.dry_run, true)
+    assert.ok(dry.freed_bytes > 0)
+    assert.equal(fs.readFileSync(log, "utf8"), content)
+
+    const outside = await call("deployer_log_prune", { path: "/etc/opencode.log", maxBytes: 1 })
+    assert.equal(outside.ok, false)
+    const missing = await call("deployer_log_prune", { path: path.join(root, "tidak-ada.log"), maxBytes: 1 })
+    assert.equal(missing.ok, false)
+    assert.match(missing.error, /tidak ditemukan/)
+  })
+
+  test("auto-prune saat muat hanya bila logPruneMaxBytes > 0 (via XDG_DATA_HOME)", async () => {
+    const xdg = tempRoot()
+    const logDir = path.join(xdg, "opencode", "log")
+    fs.mkdirSync(logDir, { recursive: true })
+    const log = path.join(logDir, "opencode.log")
+    const content = Array.from({ length: 50 }, (_, i) => `auto-${i}`).join("\n") + "\n"
+    fs.writeFileSync(log, content)
+    const prev = process.env.XDG_DATA_HOME
+    process.env.XDG_DATA_HOME = xdg
+    try {
+      assert.equal(resolveOptions({}).logPruneMaxBytes, 0)
+      const { pruneOpencodeLog, defaultOpencodeLogPath } = await import("../src/log-prune.ts")
+      assert.equal(defaultOpencodeLogPath(), log)
+      await loadPlugin(tempRoot())
+      assert.equal(fs.readFileSync(log, "utf8"), content, "tanpa opsi: log tidak disentuh")
+      await loadPlugin(tempRoot(), { logPruneMaxBytes: 200 })
+      const after = fs.readFileSync(log, "utf8")
+      assert.ok(after.length < content.length)
+      assert.ok(after.endsWith("auto-49\n"))
+      // prune langsung di bawah ambang: no-op kedua
+      assert.equal(pruneOpencodeLog({ maxBytes: 10 * 1024 * 1024 }).pruned, false)
+    } finally {
+      if (prev === undefined) delete process.env.XDG_DATA_HOME
+      else process.env.XDG_DATA_HOME = prev
+    }
+  })
+
+  test("detectDeployIntent mengenali permintaan prune log", () => {
+    assert.equal(detectDeployIntent("prune opencode.log dong, sudah 18 MB"), true)
+    assert.equal(detectDeployIntent("bersihkan log opencode"), true)
+    assert.equal(detectDeployIntent("tambahkan fitur login"), false)
   })
 })
 

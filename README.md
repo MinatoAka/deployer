@@ -37,6 +37,7 @@ sisi produksi artefak adalah plugin **builder**
 | `deployer_rollback` | Rencana rollback ke tag sebelumnya — langkah konkret, tidak pernah dieksekusi diam-diam. |
 | `deployer_database_status` | Inspeksi SQLite proyek tanpa mengubah apa pun: quick_check, journal mode, jumlah baris per tabel, migrasi applied vs pending (dari tabel tracking), statement destruktif di migrasi pending. |
 | `deployer_database_backup` | Backup konsisten satu file database via `VACUUM INTO` (aman untuk WAL hidup), diverifikasi `quick_check`, menolak menimpa. |
+| `deployer_log_prune` | Pangkas `opencode.log` core yang menumpuk tanpa rotasi bila melewati `maxBytes` (default 10 MB), menyisakan `keepBytes` ekor terbaru (default 2 MB) — in-place, inode sama, server hidup tidak perlu restart; `dryRun` untuk laporan saja. Dengan opsi `logPruneMaxBytes` > 0, prune ini berjalan otomatis sekali saat plugin dimuat. |
 
 Desain gate-nya disengaja berlapis: plugin ini **default on**, tetapi
 tool `deployer_*` **tersembunyi otomatis** dari request model sampai
@@ -53,11 +54,12 @@ deployer/
 ├── .github/workflows/ci.yml   CI: test + typecheck
 ├── docs/                      Dokumentasi lengkap (lihat bawah)
 ├── src/
-│   ├── index.ts               Registrasi plugin, 13 tool deployer_*
+│   ├── index.ts               Registrasi plugin, 14 tool deployer_*
 │   ├── release.ts             Git/versi/packaging ZIP+SHA256/gh release/smoke/rollback
 │   ├── database.ts            Inspeksi + backup SQLite (node:sqlite), status migrasi
+│   ├── log-prune.ts           Prune opencode.log in-place (ambang + ekor terbaru)
 │   └── http.ts                Fetch dengan timeout bersama
-├── test/deployer.test.ts      45 test (pure logic + wiring + hook auto on/off + git/release fixture + fleet sync + ci race + rebuild package + orkestrasi rilis paralel + ciStatus/ciWait short-SHA/git-lock + database status/backup)
+├── test/deployer.test.ts      49 test (pure logic + wiring + hook auto on/off + git/release fixture + fleet sync + ci race + rebuild package + orkestrasi rilis paralel + ciStatus/ciWait short-SHA/git-lock + database status/backup + log prune)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

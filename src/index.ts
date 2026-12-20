@@ -21,6 +21,7 @@ import {
   rebuildProject,
 } from "./release.ts"
 import { backupDatabase, databaseStatus } from "./database.ts"
+import { pruneOpencodeLog } from "./log-prune.ts"
 
 // Deployer tools: gerbang terakhir dari build ke rilis.
 // Plugin ini default ON, tetapi tool-nya disembunyikan dari request
@@ -33,19 +34,25 @@ export interface DeployerOptions {
   enabled: boolean
   allowPublish: boolean
   forceOn: boolean
+  // >0 = auto-prune opencode.log saat plugin dimuat bila ukurannya
+  // melewati ambang ini (byte). 0 (default) = mati; tool log_prune manual
+  // tetap bisa dipanggil kapan pun.
+  logPruneMaxBytes: number
 }
 
 export function resolveOptions(raw: Record<string, unknown> | undefined): DeployerOptions {
   const o = raw ?? {}
+  const prune = typeof o.logPruneMaxBytes === "number" && Number.isFinite(o.logPruneMaxBytes) ? Math.round(o.logPruneMaxBytes) : 0
   return {
     enabled: o.enabled !== false,
     allowPublish: o.allowPublish === true,
     forceOn: o.forceOn === true,
+    logPruneMaxBytes: prune > 0 ? Math.min(prune, 1024 * 1024 * 1024) : 0,
   }
 }
 
 const DEPLOY_INTENT =
-  /\b(deploy|release|rilis|publish|terbitkan|pre[-\s]?release|bump\s+versi|versi\s+baru|github\s+release|push\s+tag|race|ci|database|sqlite|migrasi|backup\s+(db|database))\b/i
+  /\b(deploy|release|rilis|publish|terbitkan|pre[-\s]?release|bump\s+versi|versi\s+baru|github\s+release|push\s+tag|race|ci|database|sqlite|migrasi|backup\s+(db|database))\b|opencode\.log|\b(prune|pangkas|bersihkan|cleanup)\b.{0,30}\blog\b|\blog\b.{0,30}\b(prune|pangkas|bersihkan)\b/i
 
 export function detectDeployIntent(text: string): boolean {
   return DEPLOY_INTENT.test(text)
@@ -459,7 +466,17 @@ function buildTools(state: State) {
     return jsonResult({ ...backupDatabase(root, db) })
   }
 
-  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool, ciRace: ciRaceTool, ciStatus: ciStatusTool, ciWait: ciWaitTool, release: releaseTool, databaseStatus: databaseStatusTool, databaseBackup: databaseBackupTool }
+  const logPruneTool = async (input: any) => {
+    const r = pruneOpencodeLog({
+      path: typeof input?.path === "string" && input.path.trim() ? input.path.trim() : undefined,
+      maxBytes: typeof input?.maxBytes === "number" ? input.maxBytes : undefined,
+      keepBytes: typeof input?.keepBytes === "number" ? input.keepBytes : undefined,
+      dryRun: input?.dryRun === true,
+    })
+    return jsonResult({ ...r })
+  }
+
+  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool, ciRace: ciRaceTool, ciStatus: ciStatusTool, ciWait: ciWaitTool, release: releaseTool, databaseStatus: databaseStatusTool, databaseBackup: databaseBackupTool, logPrune: logPruneTool }
 }
 
 const checkSchema = {
@@ -493,6 +510,23 @@ export default Plugin.define({
     console.log(
       `[deployer] aktif (root=${state.root}, allowPublish=${options.allowPublish}, forceOn=${options.forceOn}, tools tersembunyi sampai niat rilis terdeteksi)`,
     )
+
+    // Auto-prune opencode.log sekali per muat plugin bila opsi diisi:
+    // log core tidak berotasi, jadi tanpa ini file-nya tumbuh selamanya.
+    // In-place (inode sama) sehingga writer server yang hidup tidak
+    // putus; kegagalan di sini tidak boleh menggagalkan plugin.
+    if (options.logPruneMaxBytes > 0) {
+      try {
+        const r = pruneOpencodeLog({ maxBytes: options.logPruneMaxBytes })
+        if (r.ok && r.pruned) {
+          console.log(`[deployer] log diprune: ${r.path} ${r.bytes_before} -> ${r.bytes_after} byte`)
+        } else if (!r.ok) {
+          console.error(`[deployer] auto-prune log dilewati: ${r.error}`)
+        }
+      } catch (err) {
+        console.error("[deployer] auto-prune log dilewati karena error:", err)
+      }
+    }
 
     const tools = buildTools(state)
 
@@ -642,6 +676,38 @@ export default Plugin.define({
         },
         options: { namespace: "deployer", codemode: true },
         execute: tools.databaseBackup,
+      })
+      editor.add({
+        name: "log_prune",
+        description:
+          "Prune the OpenCode server log (~/.local/share/opencode/log/opencode.log by default) in place when it exceeds maxBytes (default 10MB), keeping only the newest keepBytes (default 2MB): same inode, so the live server keeps writing without a restart. dryRun reports what would be freed without changing anything. With logPruneMaxBytes set in plugin options this also runs automatically once at plugin load.",
+        input: {
+          type: "object",
+          properties: {
+            path: { type: "string", description: "Log file to prune (default: opencode.log under XDG data home / ~/.local/share/opencode)" },
+            maxBytes: { type: "number", description: "Prune threshold in bytes (default 10485760)" },
+            keepBytes: { type: "number", description: "Bytes of newest log tail to keep (default 2097152)" },
+            dryRun: { type: "boolean", description: "Report only, change nothing (default false)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            path: { type: "string" },
+            pruned: { type: "boolean" },
+            bytes_before: { type: "number" },
+            bytes_after: { type: "number" },
+            freed_bytes: { type: "number" },
+            dry_run: { type: "boolean" },
+            error: { type: "string" },
+          },
+          required: ["ok", "path", "pruned", "bytes_before", "bytes_after", "freed_bytes"],
+          additionalProperties: true,
+        },
+        options: { namespace: "deployer", codemode: true },
+        execute: tools.logPrune,
       })
       editor.add({
         name: "version",

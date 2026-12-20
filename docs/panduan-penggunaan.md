@@ -77,6 +77,20 @@ sendiri tetap dijalankan pipeline proyekmu, bukan tool ini.
   database benar sesudah migrasi manual; backup adalah jaring
   pengamannya, bukan bukti kebenaran.
 
+### `deployer_log_prune` `{path?, maxBytes?, keepBytes?, dryRun?}` → `{ok, path, pruned, bytes_before, bytes_after, freed_bytes}`
+
+Pangkas `opencode.log` (`~/.local/share/opencode/log/opencode.log`,
+atau `$XDG_DATA_HOME/opencode/log/opencode.log`) yang tidak pernah
+di-rotasi core: bila ukurannya melewati `maxBytes` (default 10 MB),
+file ditulis ulang **di tempat** (inode sama — fd server yang hidup
+tidak putus, tidak perlu restart) menyisakan `keepBytes` ekor terbaru
+(default 2 MB) yang dirapikan ke awal baris berikutnya. `dryRun: true`
+hanya melaporkan berapa byte yang akan dibebaskan. Path harus file
+`.log` di dalam home/tmpdir. Opsi plugin `logPruneMaxBytes` (>0 byte)
+menjalankan prune yang sama otomatis sekali tiap plugin dimuat dengan
+ambang tersebut; `0` (default) mematikan auto-prune dan tool manual
+tetap bisa dipanggil kapan pun.
+
 ### `deployer_check_release` `{}` → `{ok, checks, version?}`
 
 Preflight tanpa mengubah apa pun. Pemeriksaan berurutan:
