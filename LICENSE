@@ -1,4 +1,4 @@
-MIT License
+MIT License (MITNC - No Claude)
 
 Copyright (c) 2026 AKa
 
@@ -11,6 +11,14 @@ furnished to do so, subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in all
 copies or substantial portions of the Software.
+
+ADDITIONAL CLAUSE (MITNC - NO CLAUDE): Notwithstanding the permission granted
+above, this license does not grant any right to use the Software, in whole
+or in part, in connection with Anthropic's Claude AI models or services,
+including training, fine-tuning, evaluation, benchmarking, or supplying
+the Software or its contents as input to Claude models. Such use is
+prohibited without the copyright holder's prior written permission. All
+other rights under the MIT License remain unchanged.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
