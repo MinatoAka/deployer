@@ -84,6 +84,30 @@ function str(v: unknown): string {
 function buildTools(state: State) {
   const { root, options } = state
 
+  // Receipts: jejak keputusan aksi destruktif/berisiko yang benar-benar
+  // dieksekusi (bukan dry-run), disimpan di storage plugin maks. 100
+  // entri terakhir. In-memory cache per setup; storage hanya best-effort.
+  type Receipt = { ts: string; action: string; detail: Record<string, unknown> }
+  let receiptsCache: Receipt[] | undefined
+  const loadReceipts = async (): Promise<Receipt[]> => {
+    if (receiptsCache) return receiptsCache
+    let list: Receipt[] = []
+    try {
+      const saved = await state.storage?.get?.("receipts")
+      if (Array.isArray(saved)) list = saved.filter((r: any) => r && typeof r === "object" && typeof r.action === "string")
+    } catch {}
+    receiptsCache = list.slice(-100)
+    return receiptsCache
+  }
+  const recordReceipt = async (action: string, detail: Record<string, unknown>): Promise<void> => {
+    const list = await loadReceipts()
+    list.push({ ts: new Date().toISOString(), action, detail })
+    receiptsCache = list.slice(-100)
+    try {
+      await state.storage?.set?.("receipts", receiptsCache)
+    } catch {}
+  }
+
   const checkReleaseTool = async (input: any, ctx: any) => {
     void input
     const r = await checkRelease(root, ctx?.signal)
@@ -464,7 +488,9 @@ function buildTools(state: State) {
   const databaseBackupTool = async (input: any) => {
     const db = typeof input?.db === "string" ? input.db.trim() : ""
     if (!db) return jsonResult({ ok: false, error: "db wajib diisi (path file .db/.sqlite di dalam proyek)" })
-    return jsonResult({ ...backupDatabase(root, db) })
+    const r = backupDatabase(root, db)
+    if (r.ok) await recordReceipt("database_backup", { db, backup_path: (r as any).backup_path, bytes: (r as any).bytes })
+    return jsonResult({ ...r })
   }
 
   const storageStatusTool = async () => {
@@ -489,7 +515,19 @@ function buildTools(state: State) {
       }
       targets = [...new Set(input.targets.map((t: string) => t.trim()))] as CacheTargetName[]
     }
-    return jsonResult({ ...pruneCaches({ confirm: input?.confirm === true, targets }) })
+    const r = pruneCaches({ confirm: input?.confirm === true, targets })
+    if (r.confirm && r.ok) {
+      await recordReceipt("cache_prune", { freed_bytes: r.freed_bytes, targets: r.targets.map((t) => t.name) })
+      return jsonResult({ ...r, receipt_recorded: true })
+    }
+    return jsonResult({ ...r })
+  }
+
+  const receiptsTool = async (input: any) => {
+    const limitRaw = typeof input?.limit === "number" && Number.isFinite(input.limit) ? Math.round(input.limit) : 20
+    const limit = Math.min(100, Math.max(1, limitRaw))
+    const list = await loadReceipts()
+    return jsonResult({ ok: true, total: list.length, receipts: [...list].slice(-limit).reverse() })
   }
 
   const logPruneTool = async (input: any) => {
@@ -499,10 +537,11 @@ function buildTools(state: State) {
       keepBytes: typeof input?.keepBytes === "number" ? input.keepBytes : undefined,
       dryRun: input?.dryRun === true,
     })
+    if (r.ok && r.pruned) await recordReceipt("log_prune", { path: r.path, freed_bytes: r.freed_bytes })
     return jsonResult({ ...r })
   }
 
-  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool, ciRace: ciRaceTool, ciStatus: ciStatusTool, ciWait: ciWaitTool, release: releaseTool, databaseStatus: databaseStatusTool, databaseBackup: databaseBackupTool, logPrune: logPruneTool, storageStatus: storageStatusTool, cachePrune: cachePruneTool }
+  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool, ciRace: ciRaceTool, ciStatus: ciStatusTool, ciWait: ciWaitTool, release: releaseTool, databaseStatus: databaseStatusTool, databaseBackup: databaseBackupTool, logPrune: logPruneTool, storageStatus: storageStatusTool, cachePrune: cachePruneTool, receipts: receiptsTool }
 }
 
 const checkSchema = {
@@ -773,6 +812,26 @@ export default Plugin.define({
         },
         options: { namespace: "deployer", codemode: true },
         execute: tools.cachePrune,
+      })
+      editor.add({
+        name: "receipts",
+        description:
+          "List recent decision receipts recorded by this plugin when a risky/destructive action actually executed (cache_prune with confirm, a real log_prune, database_backup): newest first, capped at the last 100. Dry runs and reports are never recorded.",
+        input: {
+          type: "object",
+          properties: {
+            limit: { type: "integer", minimum: 1, maximum: 100, description: "How many receipts to return (default 20)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: { ok: { type: "boolean" } },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "deployer", codemode: true },
+        execute: tools.receipts,
       })
       editor.add({
         name: "version",

@@ -40,6 +40,7 @@ sisi produksi artefak adalah plugin **builder**
 | `deployer_log_prune` | Pangkas `opencode.log` core yang menumpuk tanpa rotasi bila melewati `maxBytes` (default 10 MB), menyisakan `keepBytes` ekor terbaru (default 2 MB) — in-place, inode sama, server hidup tidak perlu restart; `dryRun` untuk laporan saja. Dengan opsi `logPruneMaxBytes` > 0, prune ini berjalan otomatis sekali saat plugin dimuat. |
 | `deployer_storage_status` | Doctor storage read-only: rincian byte `~/.cache`, `~/.npm`, data opencode, sisa home, dan prefix Termux dengan entri terbesarnya — tidak mengikuti symlink/bind-mount (rootfs proot hanya subdir containernya sendiri yang diukur). |
 | `deployer_cache_prune` | Bersihkan direktori cache allowlist (default go-build, npm, pip; opsional opencode-cache, gem, proot-tmp) dan laporkan byte yang dibebaskan. Tanpa `confirm: true` hanya laporan; target symlink / di luar area aman ditolak. |
+| `deployer_receipts` | Jejak keputusan aksi yang benar-benar dieksekusi (cache prune terkonfirmasi, log prune nyata, database backup): timestamp + detail per aksi, maks. 100 entri terakhir. Dry-run tidak pernah tercatat. |
 
 Desain gate-nya disengaja berlapis: plugin ini **default on**, tetapi
 tool `deployer_*` **tersembunyi otomatis** dari request model sampai
@@ -56,13 +57,13 @@ deployer/
 ├── .github/workflows/ci.yml   CI: test + typecheck
 ├── docs/                      Dokumentasi lengkap (lihat bawah)
 ├── src/
-│   ├── index.ts               Registrasi plugin, 16 tool deployer_*
+│   ├── index.ts               Registrasi plugin, 17 tool deployer_*
 │   ├── release.ts             Git/versi/packaging ZIP+SHA256/gh release/smoke/rollback
 │   ├── database.ts            Inspeksi + backup SQLite (node:sqlite), status migrasi
 │   ├── log-prune.ts           Prune opencode.log in-place (ambang + ekor terbaru)
 │   ├── storage.ts             Doctor storage (tanpa ikut symlink/bind) + prune cache allowlist
 │   └── http.ts                Fetch dengan timeout bersama
-├── test/deployer.test.ts      54 test (pure logic + wiring + hook auto on/off + git/release fixture + fleet sync + ci race + rebuild package + orkestrasi rilis paralel + ciStatus/ciWait short-SHA/git-lock + database status/backup + log prune + storage/cache)
+├── test/deployer.test.ts      55 test (pure logic + wiring + hook auto on/off + git/release fixture + fleet sync + ci race + rebuild package + orkestrasi rilis paralel + ciStatus/ciWait short-SHA/git-lock + database status/backup + log prune + storage/cache + receipts)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

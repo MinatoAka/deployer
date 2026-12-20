@@ -17,11 +17,15 @@ npm run typecheck # tsc --noEmit
 Hasil:
 
 ```text
-ℹ tests 42
-ℹ suites 6
-ℹ pass 42
+ℹ tests 55
+ℹ suites 15
+ℹ pass 55
 ℹ fail 0
+ℹ duration_ms 90325.988143
 ```
+
+(Angka commit pertama adalah 42 test/6 suite; jejak per versi di
+bawah bagian ini mencatat bagaimana suite tumbuh ke angka terkini.)
 
 Konteks v0.2.0: ditambah mode auto on/off ala reviewer — suite
 `auto on/off (context hook)` membuktikan deteksi niat rilis, tool
@@ -67,3 +71,36 @@ jalur `gh` yang menembak jaringan hanya teruji sampai gerbang
   bukan membuka arsipnya dengan unzip eksternal.
 - `rollback` teruji sebagai *rencana* (isi steps + `executed:false`)
   — memang itu satu-satunya perilaku yang dijanjikan tool ini.
+
+## Jejak per versi
+
+### v0.10.0 — `log_prune` + auto-prune opencode.log (2026-12-20)
+
+- Suite penuh saat rilis: tests 49, suites 13, pass 49, fail 0
+  (duration_ms 95765.167619); typecheck bersih; CI run `50636948817`
+  sukses. Log asli mesin pengembangan diprune terverifikasi:
+  18.338.142 → 2.096.997 byte, inode sama (1615950), server tetap
+  menulis setelahnya.
+
+### v0.11.0 — storage doctor + cache prune (2026-12-20)
+
+- Suite penuh: tests 54, suites 14, pass 54, fail 0
+  (duration_ms 198659.957581); typecheck bersih.
+- `storage_status`: rincian per target tanpa double-count, symlink
+  tidak diikuti, rootfs proot-distro hanya mengukur subdir container
+  sendiri (bind `/data` Android yang terbaca 25 GB oleh `du` naif
+  sengaja dilewati — teruji pada fixture proot).
+- `cache_prune`: dry-run melaporkan estimasi tanpa mengubah apa pun;
+  confirm hanya mengosongkan isi allowlist (go-build, npm, pip;
+  opsional opencode-cache, gem, proot-tmp); file di luar allowlist
+  utuh; target symlink ditolak dan korbannya tidak tersentuh.
+
+### v0.12.0 — receipts keputusan (2026-12-20)
+
+- Suite penuh: tests 55, suites 15, pass 55, fail 0
+  (duration_ms 90325.988143); typecheck bersih.
+- `deployer_receipts` (tool ke-17): prune nyata (`log_prune` terprune)
+  tercatat dengan timestamp + freed_bytes; dry-run cache_prune
+  terbukti tidak tercatat. Receipts yang sama juga ditulis untuk
+  `cache_prune` terkonfirmasi dan `database_backup` sukses, maks.
+  100 entri terakhir di storage plugin.

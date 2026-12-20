@@ -175,7 +175,7 @@ describe("auto on/off (context hook)", () => {
 })
 
 describe("wiring + gate publish", () => {
-  test("enam belas tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
+  test("tujuh belas tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).allowPublish, false)
     assert.equal(resolveOptions({ allowPublish: true }).allowPublish, true)
@@ -193,6 +193,7 @@ describe("wiring + gate publish", () => {
         "deployer_github_release",
         "deployer_log_prune",
         "deployer_package",
+        "deployer_receipts",
         "deployer_release",
         "deployer_rollback",
         "deployer_smoke",
@@ -479,6 +480,34 @@ describe("storage doctor + cache prune", () => {
     const bad = await call("deployer_cache_prune", { targets: ["sembarang"] })
     assert.equal(bad.ok, false)
     assert.match(bad.error, /targets harus subset/)
+  })
+})
+
+describe("receipts keputusan", () => {
+  test("prune nyata tercatat, dry-run tidak tercatat", async () => {
+    const root = tempRoot()
+    const log = path.join(root, "opencode.log")
+    fs.writeFileSync(log, Array.from({ length: 100 }, (_, i) => `line-${i} ${"x".repeat(20)}`).join("\n") + "\n")
+    const { call } = await loadPlugin(root)
+
+    const before = await call("deployer_receipts", {})
+    assert.equal(before.total, 0)
+
+    const dry = await call("deployer_cache_prune", {})
+    assert.equal(dry.ok, true, JSON.stringify(dry))
+    assert.equal(dry.confirm, false)
+    const afterDry = await call("deployer_receipts", {})
+    assert.equal(afterDry.total, 0)
+
+    const pruned = await call("deployer_log_prune", { path: log, maxBytes: 1000, keepBytes: 200 })
+    assert.equal(pruned.ok, true, JSON.stringify(pruned))
+    assert.equal(pruned.pruned, true)
+
+    const list = await call("deployer_receipts", { limit: 5 })
+    assert.equal(list.total, 1)
+    assert.equal(list.receipts[0].action, "log_prune")
+    assert.ok(list.receipts[0].detail.freed_bytes > 0)
+    assert.match(list.receipts[0].ts, /T/)
   })
 })
 
