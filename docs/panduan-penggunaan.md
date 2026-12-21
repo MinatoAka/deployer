@@ -104,11 +104,16 @@ sebagai konsumsi container.
 ### `deployer_cache_prune` `{confirm?, targets?}` → `{ok, confirm, targets, freed_bytes}`
 
 Membersihkan isi direktori cache allowlist (default: `go-build`,
-`npm`, `pip`; opsional `opencode-cache`, `gem`, `proot-tmp`) dan
-melaporkan byte yang dibebaskan per target. Tanpa `confirm: true`
-hanya laporan (`freed_bytes` = yang akan dibebaskan). Target yang
-berupa symlink atau di luar home/prefix ditolak; file di luar
-allowlist tidak disentuh.
+`npm`, `pip`; opsional `opencode-cache`, `opencode-npm`, `gem`,
+`proot-tmp`) dan melaporkan byte yang dibebaskan per target.
+`opencode-npm` hanya menyentuh cache unduhan paket npm milik
+OpenCode (`~/.cache/opencode/npm`) — tidak pernah `bin/` yang berisi
+biner aktif core; `opencode-cache` sebaliknya membersihkan seluruh
+`~/.cache/opencode` termasuk `bin/`, jadi hanya aman dipakai saat
+server tidak sedang berjalan. Tanpa `confirm: true` hanya laporan
+(`freed_bytes` = yang akan dibebaskan). Target yang berupa symlink
+atau di luar home/prefix ditolak; file di luar allowlist tidak
+disentuh.
 
 ### `deployer_check_release` `{}` → `{ok, checks, version?}`
 
