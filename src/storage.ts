@@ -16,8 +16,8 @@ const MAX_TOP_ENTRIES = 12
 // dilewati agar angka container tidak menggelembung.
 const PROOT_ROOTFS_MEASURED = ["usr", "var", "root", "home", "tmp", "opt", "etc"]
 
-export type CacheTargetName = "go-build" | "npm" | "pip" | "opencode-cache" | "gem" | "proot-tmp"
-export const CACHE_TARGET_NAMES: CacheTargetName[] = ["go-build", "npm", "pip", "opencode-cache", "gem", "proot-tmp"]
+export type CacheTargetName = "go-build" | "npm" | "pip" | "opencode-cache" | "opencode-npm" | "gem" | "proot-tmp"
+export const CACHE_TARGET_NAMES: CacheTargetName[] = ["go-build", "npm", "pip", "opencode-cache", "opencode-npm", "gem", "proot-tmp"]
 export const CACHE_PRUNE_DEFAULT_TARGETS: CacheTargetName[] = ["go-build", "npm", "pip"]
 
 export interface StorageRoots {
@@ -238,7 +238,14 @@ export function pruneCaches(opts: {
       case "pip":
         return [path.join(roots.cacheHome, "pip")]
       case "opencode-cache":
+        // Seluruh ~/.cache/opencode — termasuk subdir bin/ (ripgrep +
+        // daemon pty): aktif dipakai core yang hidup, jadi hanya pakai
+        // bila sadar server sedang tidak berjalan.
         return [path.join(roots.cacheHome, "opencode")]
+      case "opencode-npm":
+        // Cache unduhan paket npm milik OpenCode saja; bin/ di sebelahnya
+        // (biner aktif) sengaja tidak disentuh.
+        return [path.join(roots.cacheHome, "opencode", "npm")]
       case "gem":
         return [path.join(roots.cacheHome, "gem")]
       case "proot-tmp": {

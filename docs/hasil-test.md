@@ -104,3 +104,19 @@ jalur `gh` yang menembak jaringan hanya teruji sampai gerbang
   terbukti tidak tercatat. Receipts yang sama juga ditulis untuk
   `cache_prune` terkonfirmasi dan `database_backup` sukses, maks.
   100 entri terakhir di storage plugin.
+
+### v0.13.0 — target cache `opencode-npm` (2026-12-21)
+
+- Tambahan satu target allowlist `cache_prune`: `opencode-npm` =
+  `~/.cache/opencode/npm` (cache unduhan paket npm milik OpenCode).
+  Subdirektori `~/.cache/opencode/bin/` (ripgrep + daemon pty) dengan
+  sengaja TIDAK masuk allowlist karena biner aktif core.
+- Verifikasi mesin pengembangan (Termux): direktori tersebut berisi
+  satu cache paket yang tidak terpasang di config live
+  (`opencode-github-release@latest`, 464 MB, terakhir disentuh
+  3 Des 2026). Sesudah dihapus, `opencode plugin list` membuktikan
+  keenam plugin live tetap terdaftar dan daemon pty tetap hidup;
+  `.cache/opencode` 479 MB → 15 MB.
+- Suite tidak berubah jumlahnya (55 test); typecheck bersih. Target
+  baru menumpang jalur prune yang sama dengan test fixture lama
+  (tanpa confirm hanya laporan; symlink ditolak).

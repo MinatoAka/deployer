@@ -791,7 +791,7 @@ export default Plugin.define({
       editor.add({
         name: "cache_prune",
         description:
-          "Clear allowlisted cache directories (default: go-build, npm, pip; optional: opencode-cache, gem, proot-tmp) and report freed bytes. Without confirm:true it only reports what would be freed. Refuses symlink targets and anything outside home (or the Termux prefix for proot-tmp).",
+          "Clear allowlisted cache directories (default: go-build, npm, pip; optional: opencode-cache, opencode-npm, gem, proot-tmp) and report freed bytes. opencode-npm only clears OpenCode's npm download cache (~/.cache/opencode/npm), never its bin/ binaries; opencode-cache clears all of ~/.cache/opencode including bin/. Without confirm:true it only reports what would be freed. Refuses symlink targets and anything outside home (or the Termux prefix for proot-tmp).",
         input: {
           type: "object",
           properties: {
