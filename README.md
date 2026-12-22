@@ -57,13 +57,13 @@ deployer/
 ├── .github/workflows/ci.yml   CI: test + typecheck
 ├── docs/                      Dokumentasi lengkap (lihat bawah)
 ├── src/
-│   ├── index.ts               Registrasi plugin, 17 tool deployer_*
+│   ├── index.ts               Registrasi plugin, 18 tool deployer_*
 │   ├── release.ts             Git/versi/packaging ZIP+SHA256/gh release/smoke/rollback
 │   ├── database.ts            Inspeksi + backup SQLite (node:sqlite), status migrasi
 │   ├── log-prune.ts           Prune opencode.log in-place (ambang + ekor terbaru)
 │   ├── storage.ts             Doctor storage (tanpa ikut symlink/bind) + prune cache allowlist
 │   └── http.ts                Fetch dengan timeout bersama
-├── test/deployer.test.ts      55 test (pure logic + wiring + hook auto on/off + git/release fixture + fleet sync + ci race + rebuild package + orkestrasi rilis paralel + ciStatus/ciWait short-SHA/git-lock + database status/backup + log prune + storage/cache + receipts)
+├── test/deployer.test.ts      56 test (pure logic + wiring + hook auto on/off + git/release fixture + fleet sync + ci race + rebuild package + orkestrasi rilis paralel + ciStatus/ciWait short-SHA/git-lock + database status/backup + log prune + storage/cache + receipts + doctor)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

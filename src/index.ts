@@ -53,7 +53,7 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Deploy
 }
 
 const DEPLOY_INTENT =
-  /\b(deploy|release|rilis|publish|terbitkan|pre[-\s]?release|bump\s+versi|versi\s+baru|github\s+release|push\s+tag|race|ci|database|sqlite|migrasi|backup\s+(db|database))\b|opencode\.log|\b(prune|pangkas|bersihkan|cleanup)\b.{0,30}\blog\b|\blog\b.{0,30}\b(prune|pangkas|bersihkan)\b|\b(storage|penyimpanan)\b.{0,20}\b(penuh|habis|gede|besar|doctor|audit|bersih|prune)\b|\b(bersihkan|prune|sapukan|cleanup)\b.{0,20}\bcache\b|\bcache\b.{0,20}\b(bersih|prune|clean|penuh)\b/i
+  /\b(deploy|release|rilis|publish|terbitkan|pre[-\s]?release|bump\s+versi|versi\s+baru|github\s+release|push\s+tag|race|ci|database|sqlite|migrasi|backup\s+(db|database))\b|opencode\.log|\b(prune|pangkas|bersihkan|cleanup)\b.{0,30}\blog\b|\blog\b.{0,30}\b(prune|pangkas|bersihkan)\b|\b(storage|penyimpanan)\b.{0,20}\b(penuh|habis|gede|besar|doctor|audit|bersih|prune)\b|\b(bersihkan|prune|sapukan|cleanup)\b.{0,20}\bcache\b|\bcache\b.{0,20}\b(bersih|prune|clean|penuh)\b|\bdoctor\b|\bcek\s+kesiapan\b|\bkesehatan\s+(repo|proyek|deploy)\b/i
 
 export function detectDeployIntent(text: string): boolean {
   return DEPLOY_INTENT.test(text)
@@ -541,7 +541,52 @@ function buildTools(state: State) {
     return jsonResult({ ...r })
   }
 
-  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool, ciRace: ciRaceTool, ciStatus: ciStatusTool, ciWait: ciWaitTool, release: releaseTool, databaseStatus: databaseStatusTool, databaseBackup: databaseBackupTool, logPrune: logPruneTool, storageStatus: storageStatusTool, cachePrune: cachePruneTool, receipts: receiptsTool }
+  const doctorTool = async (_input: any, ctx: any) => {
+    const checks: Array<{ name: string; status: "pass" | "warn" | "fail"; message: string; fix?: string }> = []
+    // 1) Kesiapan rilis (checker yang sudah ada, read-only).
+    try {
+      const r = await checkRelease(root, ctx?.signal)
+      for (const c of r.checks) {
+        checks.push({
+          name: c.name,
+          status: c.status === "pass" ? "pass" : c.status === "warn" ? "warn" : "fail",
+          message: c.message,
+          ...(c.status !== "pass" ? { fix: "lihat deployer_check_release untuk langkah perbaikannya" } : {}),
+        })
+      }
+    } catch (err) {
+      checks.push({ name: "check_release", status: "fail", message: err instanceof Error ? err.message : String(err), fix: "jalankan deployer_check_release" })
+    }
+    // 2) Storage: cache yang bisa dibersihkan (dry-run prune, tanpa hapus).
+    try {
+      const dry = pruneCaches({ confirm: false })
+      const fixable = dry.targets.filter((t) => t.freed_bytes > 0)
+      if (fixable.length === 0) {
+        checks.push({ name: "cache", status: "pass", message: "cache allowlist kosong (go-build, npm, pip)" })
+      } else {
+        const where = fixable.map((t) => `${t.name} ${Math.round(t.freed_bytes / 1024)} KB`).join(", ")
+        checks.push({
+          name: "cache",
+          status: "warn",
+          message: `bisa dibebaskan: ${where}`,
+          fix: "deployer_cache_prune {confirm:true} (tanpa confirm hanya laporan)",
+        })
+      }
+    } catch (err) {
+      checks.push({ name: "cache", status: "warn", message: err instanceof Error ? err.message : String(err) })
+    }
+    // 3) Opsi publish: sekadar informasi, bukan kegagalan.
+    checks.push({
+      name: "allow_publish",
+      status: options.allowPublish ? "pass" : "warn",
+      message: options.allowPublish ? "allowPublish aktif (publish sungguhan bisa jalan)" : "allowPublish mati — github_release/release hanya dry-run",
+      ...(options.allowPublish ? {} : { fix: 'set "allowPublish": true pada opsi plugin deployer bila perlu publish' }),
+    })
+    const ok = !checks.some((c) => c.status === "fail")
+    return jsonResult({ ok, checks })
+  }
+
+  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool, ciRace: ciRaceTool, ciStatus: ciStatusTool, ciWait: ciWaitTool, release: releaseTool, databaseStatus: databaseStatusTool, databaseBackup: databaseBackupTool, logPrune: logPruneTool, storageStatus: storageStatusTool, cachePrune: cachePruneTool, receipts: receiptsTool, doctor: doctorTool }
 }
 
 const checkSchema = {
@@ -832,6 +877,20 @@ export default Plugin.define({
         },
         options: { namespace: "deployer", codemode: true },
         execute: tools.receipts,
+      })
+      editor.add({
+        name: "doctor",
+        description:
+          "Health-check the project for release: runs check_release checks, reports prunable cache (dry-run, deletes nothing), and whether allowPublish is on. Each check reports pass/warn/fail with a concrete fix. Read-only.",
+        input: { type: "object", properties: {}, additionalProperties: false },
+        output: {
+          type: "object",
+          properties: { ok: { type: "boolean" } },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "deployer", codemode: true },
+        execute: tools.doctor,
       })
       editor.add({
         name: "version",

@@ -175,7 +175,7 @@ describe("auto on/off (context hook)", () => {
 })
 
 describe("wiring + gate publish", () => {
-  test("tujuh belas tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
+  test("delapan belas tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).allowPublish, false)
     assert.equal(resolveOptions({ allowPublish: true }).allowPublish, true)
@@ -190,6 +190,7 @@ describe("wiring + gate publish", () => {
         "deployer_ci_wait",
         "deployer_database_backup",
         "deployer_database_status",
+        "deployer_doctor",
         "deployer_github_release",
         "deployer_log_prune",
         "deployer_package",
@@ -709,6 +710,24 @@ describe("check_release + rollback (git fixture)", () => {
     const out = await call("deployer_check_release", {})
     assert.equal(out.ok, false)
     assert.equal(out.checks[0].name, "git_repo")
+  })
+
+  test("doctor: gabungan check_release + cache dry-run + allow_publish, tanpa menghapus", async () => {
+    const root = gitFixture()
+    const { call } = await loadPlugin(root)
+    const before = await call("deployer_cache_prune", {})
+    const out = await call("deployer_doctor", {})
+    assert.equal(typeof out.ok, "boolean", JSON.stringify(out))
+    const names = out.checks.map((c: any) => c.name)
+    assert.ok(names.includes("git_repo"))
+    assert.ok(names.includes("cache"))
+    assert.ok(names.includes("allow_publish"))
+    const ap = out.checks.find((c: any) => c.name === "allow_publish")
+    assert.equal(ap.status, "warn") // default mati
+    // Doctor tidak menghapus cache: angka dry-run tidak berubah sesudahnya.
+    const after = await call("deployer_cache_prune", {})
+    assert.equal(after.freed_bytes, before.freed_bytes)
+    assert.equal(detectDeployIntent("jalankan doctor untuk repo ini"), true)
   })
 })
 

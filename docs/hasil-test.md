@@ -120,3 +120,17 @@ jalur `gh` yang menembak jaringan hanya teruji sampai gerbang
 - Suite tidak berubah jumlahnya (55 test); typecheck bersih. Target
   baru menumpang jalur prune yang sama dengan test fixture lama
   (tanpa confirm hanya laporan; symlink ditolak).
+
+### v0.14.0 — deployer_doctor (2026-12-22)
+
+- Tool baru `deployer_doctor` (tool ke-18): gabungan pemeriksaan
+  kesiapan — menjalankan `checkRelease` yang sudah ada, melaporkan
+  cache yang bisa dibebaskan lewat dry-run `pruneCaches`
+  (**tanpa menghapus apa pun** — terbukti tidak berubah pada test),
+  dan status opsi `allowPublish`. Setiap pemeriksaan bukan pass
+  menyertakan perintah perbaikan konkret.
+- Intent `doctor`/`cek kesiapan` ditambahkan ke
+  `detectDeployIntent`; tool terdaftar di daftar wiring (18 tool).
+
+Hasil suite penuh v0.14.0 (mesin pengembangan): tests 56, suites 15,
+pass 56, fail 0 (duration_ms 143555.459997); typecheck bersih.
