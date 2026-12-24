@@ -53,7 +53,7 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Deploy
 }
 
 const DEPLOY_INTENT =
-  /\b(deploy|release|rilis|publish|terbitkan|pre[-\s]?release|bump\s+versi|versi\s+baru|github\s+release|push\s+tag|race|ci|database|sqlite|migrasi|backup\s+(db|database))\b|opencode\.log|\b(prune|pangkas|bersihkan|cleanup)\b.{0,30}\blog\b|\blog\b.{0,30}\b(prune|pangkas|bersihkan)\b|\b(storage|penyimpanan)\b.{0,20}\b(penuh|habis|gede|besar|doctor|audit|bersih|prune)\b|\b(bersihkan|prune|sapukan|cleanup)\b.{0,20}\bcache\b|\bcache\b.{0,20}\b(bersih|prune|clean|penuh)\b|\bdoctor\b|\bcek\s+kesiapan\b|\bkesehatan\s+(repo|proyek|deploy)\b/i
+  /\b(deploy|release|rilis(?:nya)?|publish|terbitkan|pre[-\s]?release|bump\s+versi|new\s+version|versi\s+baru|github\s+release|push\s+tag|race|ci|database|sqlite|migrasi|backup\s+(db|database))\b|\b(ship|roll\s+out)\b[^.?\n]{0,40}\b(release|version|it|new\s+version)\b|opencode\.log|\b(prune|pangkas|bersihkan|rapikan|cleanup|tidy|clean\s+up)\b.{0,30}\blog(?:nya|s)?\b|\blogs?\b.{0,30}\b(prune|pangkas|bersihkan|rapikan|tidy)\b|\b(storage|penyimpanan)\b.{0,20}\b(penuh|habis|gede|besar|doctor|audit|bersih|prune|full)\b|\b(bersihkan|prune|sapukan|cleanup)\b.{0,20}\bcache\b|\bcache\b.{0,20}\b(bersih|prune|clean|penuh)\b|\bdoctor\b|\bcek\s+kesiapan\b|\bkesehatan\s+(repo|proyek|deploy)\b|\b(ready|check)\b[^.?\n]{0,30}\bto\s+(ship|release|deploy)\b/i
 
 export function detectDeployIntent(text: string): boolean {
   return DEPLOY_INTENT.test(text)

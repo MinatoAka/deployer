@@ -107,6 +107,13 @@ describe("auto on/off (context hook)", () => {
     assert.equal(detectDeployIntent("push tag dulu"), true)
     assert.equal(detectDeployIntent("tambahkan fitur login"), false)
     assert.equal(detectDeployIntent("jalankan testnya"), false)
+    assert.equal(detectDeployIntent("rapikan log server"), true)
+    assert.equal(detectDeployIntent("rapikan lognya dong"), true)
+    assert.equal(detectDeployIntent("siapkan rilisnya sekarang"), true)
+    assert.equal(detectDeployIntent("clean up the server logs"), true)
+    assert.equal(detectDeployIntent("roll out a release"), true)
+    assert.equal(detectDeployIntent("ship a new version"), true)
+    assert.equal(detectDeployIntent("ready to ship"), true)
   })
 
   test("extractLatestUserText membaca teks user terakhir", () => {

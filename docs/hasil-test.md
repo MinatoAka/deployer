@@ -164,3 +164,14 @@ digest GitHub cocok persis, sha256 yang dirusak terdeteksi
 mismatch, dan ukuran yang salah juga mismatch. Repo scratch
 dihapus dari disk lokal; penghapusan repo di GitHub menunggu
 scope `delete_repo` (tidak ada di token saat itu).
+
+### v0.15.1 — fleksibilitas intent dua bahasa (2026-12-25)
+
+- `DEPLOY_INTENT` diperluas: `rilisnya` (possessive yang mematahkan
+  `\b` lama), `rapikan log`/`lognya` (rapikan sebagai kata kerja
+  prune-log), `tidy`/`clean up … log(s)`, `ship …`/`roll out …`
+  + release/version, `new version`, `ready to ship/release/deploy`.
+  Negatif lama (“tambahkan fitur login”, “jalankan testnya”)
+  tetap bersih.
+- Hasil suite penuh v0.15.1: tests 57, suites 15, pass 57, fail 0
+  (duration_ms 159586.120356); typecheck bersih.
