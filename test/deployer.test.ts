@@ -7,7 +7,7 @@ import * as crypto from "node:crypto"
 import { DatabaseSync } from "node:sqlite"
 import { execFileSync } from "node:child_process"
 import plugin, { detectDeployIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
-import { bumpVersion, checkRelease, ciStatus, ciWait, createGithubRelease, detectVersionSources, orchestrateRelease, packageDir, syncDeps, zipBuffer } from "../src/release.ts"
+import { bumpVersion, checkAssetDigest, checkRelease, ciStatus, ciWait, createGithubRelease, detectVersionSources, orchestrateRelease, packageDir, syncDeps, zipBuffer } from "../src/release.ts"
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "deployer-test-"))
@@ -750,6 +750,17 @@ describe("package", () => {
     // ZIP valid minimal: signature lokal + EOCD ada
     assert.equal(bytes.readUInt32LE(0), 0x04034b50)
     assert.ok(bytes.includes(Buffer.from("PK\x05\x06")))
+  })
+
+  test("checkAssetDigest: cocok, mismatch sha256/ukuran, digest absen, aset hilang", () => {
+    const sha = "a".repeat(64)
+    const assets = (digest?: string, size: unknown = 100) => [{ name: "dist-v1.zip", digest, size }]
+    assert.deepEqual(checkAssetDigest(assets(`sha256:${sha}`), "dist-v1.zip", sha, 100), { state: "ok" })
+    assert.equal(checkAssetDigest(assets(`sha256:${"A".repeat(64)}`), "dist-v1.zip", sha, 100).state, "ok") // hex case-insensitive
+    assert.equal(checkAssetDigest(assets(`sha256:${"b".repeat(64)}`), "dist-v1.zip", sha, 100).state, "mismatch")
+    assert.equal(checkAssetDigest(assets(`sha256:${sha}`, 99), "dist-v1.zip", sha, 100).state, "mismatch") // ukuran beda
+    assert.equal(checkAssetDigest(assets(undefined), "dist-v1.zip", sha, 100).state, "no-digest")
+    assert.equal(checkAssetDigest([], "dist-v1.zip", sha, 100).state, "missing")
   })
 
   test("zipBuffer kosong menghasilkan ZIP valid (EOCD saja)", () => {

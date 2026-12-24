@@ -134,3 +134,24 @@ jalur `gh` yang menembak jaringan hanya teruji sampai gerbang
 
 Hasil suite penuh v0.14.0 (mesin pengembangan): tests 56, suites 15,
 pass 56, fail 0 (duration_ms 143555.459997); typecheck bersih.
+
+### v0.15.0 — verifikasi digest SHA256 aset GitHub (2026-12-24)
+
+GitHub kini menyediakan field `digest` ("sha256:<hex>") dan `size`
+pada setiap aset release (terverifikasi live lewat
+`gh release view` aset v2.6.7 anomalyco/opencode). Tahap
+`verify_assets` deployer sebelumnya hanya memeriksa nama aset;
+kini membandingkan keduanya dengan artefak lokal:
+
+- Helper murni baru `checkAssetDigest` (state ok/mismatch/
+  no-digest/missing): mismatch sha256 atau ukuran → release
+  gagal di tahap `verify_assets` dengan kedua nilai tampil;
+  digest tidak tersedia dari gh/API lama → **warning**, bukan
+  gagal (verifikasi nama tetap jalan).
+- SHA1 sengaja tidak diadopsi: tidak ada nilai verifikasi modern
+  untuk artefak; SHA256 lokal yang sudah dihitung packaging kini
+  dicocokkan dua arah. ID commit (SHA-1 git) hanya dipakai apa
+  adanya sebagaimana sebelumnya.
+
+Hasil suite penuh v0.15.0 (mesin pengembangan): tests 57, suites 15,
+pass 57, fail 0 (duration_ms 103824.886158); typecheck bersih.

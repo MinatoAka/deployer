@@ -1360,6 +1360,30 @@ export function normalizeTag(input: string): string {
   return t.startsWith("v") ? t : `v${t}`
 }
 
+// Bandingkan digest aset di GitHub dengan sha256+ukuran artefak lokal.
+// GitHub kini memuat field `digest` ("sha256:<hex>") dan `size` pada
+// setiap aset release (terverifikasi live lewat gh release view).
+// "no-digest" = API/gh lama tidak menyediakan digest — pemanggil
+// memperlakukannya sebagai warning, bukan kegagalan.
+export function checkAssetDigest(
+  assets: Array<{ name?: unknown; digest?: unknown; size?: unknown }>,
+  expected: string,
+  localSha256: string,
+  localSize?: number,
+): { state: "ok" | "mismatch" | "no-digest" | "missing"; message?: string } {
+  const mine = assets.find((a) => a?.name === expected)
+  if (!mine) return { state: "missing" }
+  const m = typeof mine.digest === "string" ? mine.digest.match(/^sha256:([0-9a-f]{64})$/i) : null
+  if (!m) return { state: "no-digest" }
+  if (m[1].toLowerCase() !== localSha256.toLowerCase()) {
+    return { state: "mismatch", message: `sha256 aset GitHub (${m[1].toLowerCase()}) tidak cocok dengan artefak lokal (${localSha256.toLowerCase()}) — unggahan mungkin korup atau tertukar` }
+  }
+  if (typeof mine.size === "number" && Number.isFinite(mine.size) && localSize !== undefined && mine.size !== localSize) {
+    return { state: "mismatch", message: `ukuran aset GitHub (${mine.size}) tidak cocok dengan artefak lokal (${localSize})` }
+  }
+  return { state: "ok" }
+}
+
 export async function defaultReleaseNotes(root: string, tag: string, signal?: AbortSignal): Promise<string> {
   const tagsRun = await git(root, ["tag", "--sort=-v:refname"], signal)
   const tags = tagsRun.output.split("\n").map((s) => s.trim()).filter(Boolean)
@@ -1857,6 +1881,28 @@ export async function orchestrateRelease(root: string, opts: OrchestrateOptions 
             sha256: pkg.sha256,
             ci_main: result.ci_main,
           })
+        }
+        let localSize: number | undefined
+        try {
+          localSize = fs.statSync(pkg.artifact).size
+        } catch {}
+        const digestCheck = checkAssetDigest(
+          Array.isArray(parsed.assets) ? parsed.assets : [],
+          expected,
+          String(pkg.sha256 ?? ""),
+          localSize,
+        )
+        if (digestCheck.state === "mismatch") {
+          return fail("verify_assets", digestCheck.message ?? "digest aset tidak cocok", {
+            tag,
+            url: rel.url,
+            artifact: pkg.artifact,
+            sha256: pkg.sha256,
+            ci_main: result.ci_main,
+          })
+        }
+        if (digestCheck.state === "no-digest") {
+          warnings.push(`digest sha256 aset ${expected} tidak tersedia dari GitHub (gh/API lama?) — verifikasi aset hanya dari nama`)
         }
         if (typeof parsed.url === "string" && parsed.url) result.url = parsed.url
       } catch {}
