@@ -155,3 +155,12 @@ kini membandingkan keduanya dengan artefak lokal:
 
 Hasil suite penuh v0.15.0 (mesin pengembangan): tests 57, suites 15,
 pass 57, fail 0 (duration_ms 103824.886158); typecheck bersih.
+
+Validasi live lanjutan (2026-12-25, tanpa perubahan kode): alur
+digest diuji terhadap aset sungguhan — ZIP kecil diunggah sebagai
+aset draft release di repo scratch privat, lalu
+`checkAssetDigest` dibandingkan dengan sha256+ukuran lokal:
+digest GitHub cocok persis, sha256 yang dirusak terdeteksi
+mismatch, dan ukuran yang salah juga mismatch. Repo scratch
+dihapus dari disk lokal; penghapusan repo di GitHub menunggu
+scope `delete_repo` (tidak ada di token saat itu).
