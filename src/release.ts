@@ -186,6 +186,8 @@ export function resolveInside(root: string, input: string): { abs: string; rel: 
 export interface VersionSource {
   file: string
   version: string
+  /** Section TOML yang memuat versi (khusus file Cargo: "package" atau "workspace.package"). */
+  section?: string
 }
 
 const GO_VERSION_FILES = [
@@ -196,6 +198,53 @@ const GO_VERSION_FILES = [
   "pkg/version.go",
   "version.go",
 ]
+
+function workspaceMemberCargoFiles(root: string, rootCargoText: string): string[] {
+  if (!rootCargoText) return []
+  const start = rootCargoText.indexOf("[workspace]")
+  if (start < 0) return []
+  const rest = rootCargoText.slice(start)
+  const nextSection = rest.slice(1).search(/^\[/m)
+  const block = nextSection < 0 ? rest : rest.slice(0, nextSection + 1)
+  const readArray = (key: string): string[] => {
+    const m = block.match(new RegExp(`^${key}\\s*=\\s*\\[([\\s\\S]*?)\\]`, "m"))
+    if (!m) return []
+    return [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1])
+  }
+  const excludes = readArray("exclude")
+  const excluded = (relDir: string) => excludes.some((ex) => relDir === ex || relDir.startsWith(`${ex}/`))
+  const out: string[] = []
+  const seen = new Set<string>()
+  const pushRel = (rel: string) => {
+    if (seen.has(rel)) return
+    seen.add(rel)
+    out.push(rel)
+  }
+  for (const entry of readArray("members")) {
+    const star = entry.indexOf("*")
+    if (star >= 0) {
+      const base = entry.slice(0, star).replace(/\/$/, "")
+      let subdirs: fs.Dirent[] = []
+      try {
+        subdirs = fs.readdirSync(path.join(root, base), { withFileTypes: true })
+      } catch {
+        continue
+      }
+      for (const e of subdirs.sort((a, b) => a.name.localeCompare(b.name))) {
+        if (!e.isDirectory()) continue
+        const dirRel = base ? `${base}/${e.name}` : e.name
+        if (excluded(dirRel)) continue
+        const rel = `${dirRel}/Cargo.toml`
+        if (fs.existsSync(path.join(root, rel))) pushRel(rel)
+      }
+    } else {
+      if (excluded(entry)) continue
+      const rel = `${entry}/Cargo.toml`
+      if (fs.existsSync(path.join(root, rel))) pushRel(rel)
+    }
+  }
+  return out
+}
 
 export function detectVersionSources(root: string): VersionSource[] {
   const sources: VersionSource[] = []
@@ -211,11 +260,12 @@ export function detectVersionSources(root: string): VersionSource[] {
   const lock = readJson("package-lock.json")
   if (typeof lock?.version === "string" && lock.version) sources.push({ file: "package-lock.json", version: lock.version })
 
+  const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  const tomlVersionIn = (text: string, section: string): string | undefined =>
+    text.match(new RegExp(`\\[${escapeRe(section)}\\][\\s\\S]*?^version\\s*=\\s*["']([^"']+)["']`, "m"))?.[1]
   const tomlVersion = (name: string, section: string): string | undefined => {
     try {
-      const text = fs.readFileSync(path.join(root, name), "utf8")
-      const m = text.match(new RegExp(`\\[${section}\\][\\s\\S]*?^version\\s*=\\s*["']([^"']+)["']`, "m"))
-      return m?.[1]
+      return tomlVersionIn(fs.readFileSync(path.join(root, name), "utf8"), section)
     } catch {
       return undefined
     }
@@ -223,7 +273,31 @@ export function detectVersionSources(root: string): VersionSource[] {
   const py = tomlVersion("pyproject.toml", "project")
   if (py) sources.push({ file: "pyproject.toml", version: py })
   const cargo = tomlVersion("Cargo.toml", "package")
-  if (cargo) sources.push({ file: "Cargo.toml", version: cargo })
+  if (cargo) {
+    sources.push({ file: "Cargo.toml", version: cargo, section: "package" })
+  } else {
+    // Virtual workspace: root hanya [workspace] (biasanya + [workspace.package]).
+    // Telusur member crates/* — bug tercatat harness-tool-bugs-deployer-version-workspace.
+    let rootCargoText = ""
+    try {
+      rootCargoText = fs.readFileSync(path.join(root, "Cargo.toml"), "utf8")
+    } catch {}
+    const wsVersion = rootCargoText ? tomlVersionIn(rootCargoText, "workspace.package") : undefined
+    if (wsVersion) sources.push({ file: "Cargo.toml", version: wsVersion, section: "workspace.package" })
+    const memberFiles = workspaceMemberCargoFiles(root, rootCargoText)
+    for (const rel of memberFiles) {
+      let memberText = ""
+      try {
+        memberText = fs.readFileSync(path.join(root, rel), "utf8")
+      } catch {
+        continue
+      }
+      // version.workspace = true diwarisi dari [workspace.package] di atas.
+      if (/^\s*version\.workspace\s*=\s*true\b/m.test(memberText)) continue
+      const v = tomlVersionIn(memberText, "package")
+      if (v) sources.push({ file: rel, version: v, section: "package" })
+    }
+  }
 
   // Proyek Go: versi hidup di file kode (go.mod sendiri tidak memuat
   // versi proyek) — cari deklarasi Version di kandidat umum. Baris
@@ -371,7 +445,7 @@ export function bumpVersion(
     try {
       const abs = path.join(root, name)
       const text = fs.readFileSync(abs, "utf8")
-      const re = new RegExp(`(\\[${section}\\][\\s\\S]*?^version\\s*=\\s*["'])[^"']*(["'])`, "m")
+      const re = new RegExp(`(\\[${section.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\][\\s\\S]*?^version\\s*=\\s*["'])[^"']*(["'])`, "m")
       if (!re.test(text)) return false
       fs.writeFileSync(abs, text.replace(re, `$1${target}$2`), "utf8")
       files.push(name)
@@ -381,7 +455,13 @@ export function bumpVersion(
     }
   }
   if (present.has("pyproject.toml") && !patchToml("pyproject.toml", "project")) failed.push("pyproject.toml")
-  if (present.has("Cargo.toml") && !patchToml("Cargo.toml", "package")) failed.push("Cargo.toml")
+  const patchedCargo = new Set<string>()
+  for (const s of sources.filter((x) => x.file.endsWith("Cargo.toml"))) {
+    const key = `${s.file}|${s.section ?? "package"}`
+    if (patchedCargo.has(key)) continue
+    patchedCargo.add(key)
+    if (!patchToml(s.file, s.section ?? "package")) failed.push(s.file)
+  }
   const patchGoVersion = (name: string): boolean => {
     try {
       const abs = path.join(root, name)

@@ -620,6 +620,59 @@ describe("version bump", () => {
     assert.ok(after.every((s) => s.version === "0.2.0"), JSON.stringify(after))
   })
 
+  test("workspace virtual Rust: versi member crates/* terdeteksi dan ter-bump", () => {
+    const root = tempRoot()
+    fs.writeFileSync(path.join(root, "Cargo.toml"), '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n')
+    for (const name of ["alpha", "rocas"]) {
+      fs.mkdirSync(path.join(root, "crates", name), { recursive: true })
+      fs.writeFileSync(path.join(root, `crates/${name}/Cargo.toml`), `[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n`)
+    }
+    const sources = detectVersionSources(root)
+    assert.deepEqual(
+      sources.map((s) => `${s.file}=${s.version}`).sort(),
+      ["crates/alpha/Cargo.toml=0.1.0", "crates/rocas/Cargo.toml=0.1.0"],
+    )
+    const r = bumpVersion(root, { bump: "patch" })
+    assert.equal(r.ok, true, JSON.stringify(r))
+    if (r.ok) {
+      assert.equal(r.version, "0.1.1")
+      assert.match(fs.readFileSync(path.join(root, "crates/rocas/Cargo.toml"), "utf8"), /version = "0\.1\.1"/)
+      assert.match(fs.readFileSync(path.join(root, "crates/alpha/Cargo.toml"), "utf8"), /version = "0\.1\.1"/)
+    }
+  })
+
+  test("workspace.package terwarisi: satu sumber workspace, member version.workspace tidak dobel", () => {
+    const root = tempRoot()
+    fs.writeFileSync(
+      path.join(root, "Cargo.toml"),
+      '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n\n[workspace.package]\nversion = "1.2.3"\nedition = "2021"\n',
+    )
+    fs.mkdirSync(path.join(root, "crates/a"), { recursive: true })
+    fs.writeFileSync(path.join(root, "crates/a/Cargo.toml"), '[package]\nname = "a"\nversion.workspace = true\n')
+    const sources = detectVersionSources(root)
+    assert.deepEqual(sources, [{ file: "Cargo.toml", version: "1.2.3", section: "workspace.package" }])
+    const r = bumpVersion(root, { bump: "minor" })
+    assert.equal(r.ok, true, JSON.stringify(r))
+    if (r.ok) assert.equal(r.version, "1.3.0")
+    assert.match(fs.readFileSync(path.join(root, "Cargo.toml"), "utf8"), /\[workspace\.package\][\s\S]*?version = "1\.3\.0"/)
+  })
+
+  test("workspace exclude: member ter-exclude tidak masuk sumber versi", () => {
+    const root = tempRoot()
+    fs.writeFileSync(
+      path.join(root, "Cargo.toml"),
+      '[workspace]\nmembers = ["crates/*"]\nexclude = ["crates/junk"]\nresolver = "2"\n',
+    )
+    for (const [name, v] of [
+      ["junk", "9.9.9"],
+      ["real", "0.1.0"],
+    ] as const) {
+      fs.mkdirSync(path.join(root, "crates", name), { recursive: true })
+      fs.writeFileSync(path.join(root, `crates/${name}/Cargo.toml`), `[package]\nname = "${name}"\nversion = "${v}"\n`)
+    }
+    assert.deepEqual(detectVersionSources(root).map((s) => s.file), ["crates/real/Cargo.toml"])
+  })
+
   test("versi eksplisit harus lebih tinggi; patch default", () => {
     const root = tempRoot()
     fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "x", version: "1.2.3" }))

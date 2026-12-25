@@ -175,3 +175,29 @@ scope `delete_repo` (tidak ada di token saat itu).
   tetap bersih.
 - Hasil suite penuh v0.15.1: tests 57, suites 15, pass 57, fail 0
   (duration_ms 159586.120356); typecheck bersih.
+
+### v0.15.2 — sumber versi workspace Rust virtual (2026-12-26)
+
+Bug tercatat di memory global (`harness-tool-bugs-deployer-version-workspace`,
+sesi ROCaS): `deployer_version`/`bump` gagal di repo Rust
+virtual-workspace karena deteksi hanya membaca `[package].version`
+di Cargo.toml root yang hanya berisi `[workspace]`.
+
+- `detectVersionSources` kini menelusur member workspace
+  (`members = ["crates/*"]` diglob, entri eksplisit, `exclude`
+  dihormati): member dengan versi eksplisit menjadi sumber
+  per-file `crates/<nama>/Cargo.toml`; warisan
+  `[workspace.package]` menjadi satu sumber di root dengan
+  `section: "workspace.package"` dan member `version.workspace =
+  true` tidak dobel dihitung.
+- `bumpVersion` menulis ke section yang benar via field baru
+  `section` pada `VersionSource` (regex section di-escape),
+  terverifikasi ulang penuh setelah bump seperti sebelumnya.
+- Reproduksi asli (fixture `/tmp/opencode/ws-repro`, crates/rocas)
+  sebelum fix memberi error persis catatan bug; sesudah fix
+  sumber terdeteksi dan bump patch menulis 0.1.0 → 0.1.1 ke file
+  member. `reviewer_code` atas diff: security bersih, satu-satunya
+  temuan di rentang baru adalah pola `catch {}` fail-soft yang
+  memang gaya file ini.
+- Hasil suite penuh v0.15.2: tests 60, suites 15, pass 60, fail 0
+  (duration_ms 60486.271383); typecheck bersih.
