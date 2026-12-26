@@ -10,6 +10,9 @@ import {
   ciStatus,
   ciWait,
   ciDownloadArtifact,
+  startBackgroundJob,
+  jobStatus,
+  syncLiveClones,
   createGithubRelease,
   normalizeTag,
   packageDir,
@@ -613,7 +616,48 @@ function buildTools(state: State) {
     })
   }
 
-  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool, ciRace: ciRaceTool, ciStatus: ciStatusTool, ciWait: ciWaitTool, ciDownloadArtifact: ciDownloadArtifactTool, release: releaseTool, databaseStatus: databaseStatusTool, databaseBackup: databaseBackupTool, logPrune: logPruneTool, storageStatus: storageStatusTool, cachePrune: cachePruneTool, receipts: receiptsTool, doctor: doctorTool }
+  const jobStartTool = async (input: any, ctx: any) => {
+    const timeoutMs =
+      typeof input?.timeoutMs === "number" && Number.isFinite(input.timeoutMs)
+        ? Math.min(1800000, Math.max(1000, Math.round(input.timeoutMs)))
+        : undefined
+    const r = await startBackgroundJob(root, {
+      command: input?.command,
+      name: str(input?.name) || undefined,
+      cwdRel: str(input?.cwd) || undefined,
+      timeoutMs,
+      signal: ctx?.signal,
+    })
+    if (!r.ok) return jsonResult({ ok: false, error: r.error })
+    return jsonResult({ ok: true, job_id: r.job_id, pid: r.pid, log_path: r.log_path, started_at: r.started_at })
+  }
+
+  const jobStatusTool = async (input: any) => {
+    const r = await jobStatus(root, { jobId: str(input?.jobId) || undefined })
+    if (!r.ok) return jsonResult({ ok: false, error: r.error })
+    return jsonResult({
+      ok: true,
+      job_id: r.job_id,
+      ...(r.name ? { name: r.name } : {}),
+      state: r.state,
+      pid: r.pid,
+      started_at: r.started_at,
+      elapsed_ms: r.elapsed_ms,
+      ...(r.timeout_ms ? { timeout_ms: r.timeout_ms } : {}),
+      log_path: r.log_path,
+      log_tail: r.log_tail,
+    })
+  }
+
+  const syncClonesTool = async (input: any, ctx: any) => {
+    const r = await syncLiveClones(root, {
+      clones: Array.isArray(input?.clones) ? input.clones : undefined,
+      signal: ctx?.signal,
+    })
+    return jsonResult({ ok: r.ok, results: r.results, ...(r.error ? { error: r.error } : {}) })
+  }
+
+  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool, ciRace: ciRaceTool, ciStatus: ciStatusTool, ciWait: ciWaitTool, ciDownloadArtifact: ciDownloadArtifactTool, jobStart: jobStartTool, jobStatus: jobStatusTool, syncClones: syncClonesTool, release: releaseTool, databaseStatus: databaseStatusTool, databaseBackup: databaseBackupTool, logPrune: logPruneTool, storageStatus: storageStatusTool, cachePrune: cachePruneTool, receipts: receiptsTool, doctor: doctorTool }
 }
 
 const checkSchema = {
@@ -1230,6 +1274,99 @@ export default Plugin.define({
         },
         options: { namespace: "deployer", codemode: true },
         execute: tools.ciDownloadArtifact,
+      })
+      editor.add({
+        name: "job_start",
+        description:
+          "Start a detached background job (argv, no shell) with output appended to .deployer-jobs/<job_id>.log — the formal version of the setsid/nohup pattern for suites/builds that must outlive a server restart. Command metadata (including argv) is recorded in .deployer-jobs/<job_id>.json; avoid embedding secrets in argv. Reports start only; completion is observed via job_status.",
+        input: {
+          type: "object",
+          properties: {
+            command: { type: "array", items: { type: "string" }, description: "Argv to run detached, e.g. [\"npm\", \"test\"]" },
+            name: { type: "string", description: "Optional human-readable job label" },
+            cwd: { type: "string", description: "Working dir inside the project (default: project root)" },
+            timeoutMs: { type: "integer", minimum: 1000, maximum: 1800000, description: "Soft timeout reported by job_status after this elapsed (does not kill the job)" },
+          },
+          required: ["command"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            job_id: { type: "string" },
+            pid: { type: "number" },
+            log_path: { type: "string" },
+            started_at: { type: "string" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "deployer", codemode: true },
+        execute: tools.jobStart,
+      })
+      editor.add({
+        name: "job_status",
+        description:
+          "Report a background job started by deployer_job_start: running/done state from PID liveness (exit code is not recorded for detached processes — the log tail is the evidence), elapsed time, and the last log lines. Unknown or malformed job ids fail clearly.",
+        input: {
+          type: "object",
+          properties: {
+            jobId: { type: "string", description: "Job id returned by deployer_job_start" },
+          },
+          required: ["jobId"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            job_id: { type: "string" },
+            name: { type: "string" },
+            state: { type: "string" },
+            pid: { type: "number" },
+            started_at: { type: "string" },
+            elapsed_ms: { type: "number" },
+            timeout_ms: { type: "number" },
+            log_path: { type: "string" },
+            log_tail: { type: "string" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "deployer", codemode: true },
+        execute: tools.jobStatus,
+      })
+      editor.add({
+        name: "sync_clones",
+        description:
+          "Fast-forward live plugin clones to their repo HEADs (git pull --ff-only, clean trees only) and verify hash equality per pair — one call keeps a live clone and its source repo in sync (e.g. builder clone vs /root/builder). Dirty or non-git dirs are skipped with a clear per-pair error; nothing is ever force-reset.",
+        input: {
+          type: "object",
+          properties: {
+            clones: {
+              type: "array",
+              items: { type: "object", additionalProperties: true },
+              description: "Pairs {repo, dir}; repo is the source checkout, dir the live clone (absolute or ~-based paths allowed for dir)",
+            },
+          },
+          required: ["clones"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            results: { type: "array", items: { type: "object", additionalProperties: true } },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "deployer", codemode: true },
+        execute: tools.syncClones,
       })
       editor.add({
         name: "release",

@@ -7,7 +7,7 @@ import * as crypto from "node:crypto"
 import { DatabaseSync } from "node:sqlite"
 import { execFileSync } from "node:child_process"
 import plugin, { detectDeployIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
-import { bumpVersion, checkAssetDigest, checkRelease, ciStatus, ciWait, ciDownloadArtifact, createGithubRelease, detectVersionSources, orchestrateRelease, packageDir, syncDeps, zipBuffer } from "../src/release.ts"
+import { bumpVersion, checkAssetDigest, checkRelease, ciStatus, ciWait, ciDownloadArtifact, startBackgroundJob, jobStatus, syncLiveClones, createGithubRelease, detectVersionSources, orchestrateRelease, packageDir, syncDeps, zipBuffer } from "../src/release.ts"
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "deployer-test-"))
@@ -182,7 +182,7 @@ describe("auto on/off (context hook)", () => {
 })
 
 describe("wiring + gate publish", () => {
-  test("sembilan belas tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
+  test("dua puluh dua tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).allowPublish, false)
     assert.equal(resolveOptions({ allowPublish: true }).allowPublish, true)
@@ -200,6 +200,8 @@ describe("wiring + gate publish", () => {
         "deployer_database_status",
         "deployer_doctor",
         "deployer_github_release",
+        "deployer_job_start",
+        "deployer_job_status",
         "deployer_log_prune",
         "deployer_package",
         "deployer_receipts",
@@ -207,6 +209,7 @@ describe("wiring + gate publish", () => {
         "deployer_rollback",
         "deployer_smoke",
         "deployer_storage_status",
+        "deployer_sync_clones",
         "deployer_sync_deps",
         "deployer_version",
       ],
@@ -1408,5 +1411,56 @@ describe("ci_status / ci_wait ad-hoc + git index.lock sadar", () => {
       assert.equal(badRun.ok, false)
       if (!badRun.ok) assert.match(badRun.error ?? "", /runId/)
     })
+  })
+
+  test("job_start/job_status: proses detached selesai dan lognya terbaca", async () => {
+    const { root } = ciFixture()
+    const started = await startBackgroundJob(root, { command: ["node", "-e", "console.log('halo-job')"] })
+    assert.equal(started.ok, true, JSON.stringify(started))
+    if (!started.ok) return
+    assert.match(started.job_id, /^[a-z0-9]+-[a-f0-9]{8}$/)
+    let st = await jobStatus(root, { jobId: started.job_id })
+    for (let i = 0; i < 50 && st.ok && st.state === "running"; i++) {
+      await new Promise((r) => setTimeout(r, 100))
+      st = await jobStatus(root, { jobId: started.job_id })
+    }
+    assert.equal(st.ok, true, JSON.stringify(st))
+    if (st.ok) {
+      assert.equal(st.state, "done")
+      assert.match(st.log_tail, /halo-job/)
+    }
+  })
+
+  test("job_status: id tak dikenal dan command kosong ditolak jelas", async () => {
+    const { root } = ciFixture()
+    const missing = await jobStatus(root, { jobId: "zzzz-12345678" })
+    assert.equal(missing.ok, false)
+    if (!missing.ok) assert.match(missing.error ?? "", /tidak ditemukan/)
+    const bad = await startBackgroundJob(root, { command: [] })
+    assert.equal(bad.ok, false)
+  })
+
+  test("syncLiveClones: clone bersih maju ke HEAD repo, clone kotor dilewati", async () => {
+    const { root } = ciFixture()
+    const gitRun = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" })
+    const cloneDir = path.join(path.dirname(root), `${path.basename(root)}-clone-live`)
+    gitRun(root, "clone", "-q", root, cloneDir)
+    try {
+      fs.appendFileSync(path.join(cloneDir, "README.md"), "kotor\n")
+      const dirty = await syncLiveClones(root, { clones: [{ repo: root, dir: cloneDir }] })
+      assert.equal(dirty.ok, false, JSON.stringify(dirty))
+      assert.match(dirty.results[0]?.error ?? "", /kotor/)
+      gitRun(cloneDir, "checkout", "--", ".")
+      fs.writeFileSync(path.join(root, "BARU.md"), "commit kedua\n")
+      gitRun(root, "add", "-A")
+      gitRun(root, "-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-qm", "kedua")
+      const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim()
+      const synced = await syncLiveClones(root, { clones: [{ repo: root, dir: cloneDir }] })
+      assert.equal(synced.ok, true, JSON.stringify(synced))
+      assert.equal(synced.results[0]?.match, true)
+      assert.equal(synced.results[0]?.after, head)
+    } finally {
+      fs.rmSync(cloneDir, { recursive: true, force: true })
+    }
   })
 })

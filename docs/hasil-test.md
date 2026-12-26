@@ -217,3 +217,24 @@ di Cargo.toml root yang hanya berisi `[workspace]`.
 
 Hasil suite penuh v0.16.0: tests 62, suites 15, pass 62, fail 0
 (duration_ms 106693.312616); typecheck bersih.
+
+## v0.17.0 — job_start/job_status + sync_clones: alur detached & sinkron clone resmi
+
+- Tool baru `deployer_job_start` / `deployer_job_status`: menjalankan
+  argv terlepas (detached, tanpa shell) dengan output ke
+  `.deployer-jobs/<job_id>.log` dan metadata argv di
+  `.deployer-jobs/<job_id>.json` — formalisasi pola setsid/nohup
+  untuk suite/build panjang yang bertahan melewati restart server.
+  Status dari liveness PID (exit code tidak terekam; ekor log adalah
+  buktinya), soft timeout hanya dilaporkan, tidak membunuh. Tidak
+  ada yang dieksekusi otomatis dari isi log.
+- Tool baru `deployer_sync_clones`: memajukan clone live ke HEAD repo
+  pasangannya dengan `git pull --ff-only` hanya untuk clone bersih,
+  lalu memverifikasi hash sama per pasangan; clone kotor/bukan repo
+  dilewati dengan error jelas, tidak pernah force-reset.
+- Test baru (3): lifecycle job detached + ekor log terbaca, id tak
+  dikenal/command kosong ditolak, sync clone bersih maju dan clone
+  kotor dilewati (git fixture lokal). Daftar tool terdaftar kini 22.
+
+Hasil suite penuh v0.17.0: tests 65, suites 15, pass 65, fail 0
+(duration_ms 172292.13832); typecheck bersih.

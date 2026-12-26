@@ -307,6 +307,31 @@ ada yang disalin); artifact tanpa `.apk` ditolak dengan daftar nama
 artifact yang tersedia. Tidak ada apa pun dari artifact yang
 dieksekusi — keputusan audit dan perbaikan tetap di pemanggil.
 
+### `deployer_job_start` `{command, name?, cwd?, timeoutMs?}` → `{ok, job_id, pid, log_path, started_at}`
+
+Menjalankan argv terlepas (detached, tanpa shell) dengan stdout+stderr
+menyatu ke `.deployer-jobs/<job_id>.log` dan metadata (termasuk argv
+apa adanya) ke `.deployer-jobs/<job_id>.json` — jangan selipkan secret
+di argv. Ini formalisasi pola setsid/nohup untuk suite/build panjang
+yang harus bertahan melewati restart server. Tidak ada yang dijalankan
+dari isi log secara otomatis; keputusan tetap di pemanggil.
+
+### `deployer_job_status` `{jobId}` → `{ok, job_id, name?, state, pid, started_at, elapsed_ms, timeout_ms?, log_path, log_tail}`
+
+State dari liveness PID: `running`, `running_timed_out` (lewat soft
+timeout; proses tidak dibunuh), atau `done`. Exit code proses detached
+tidak terekam — ekor log (maks. 40 baris terakhir) adalah buktinya.
+Job tak dikenal atau id malformat gagal dengan jelas.
+
+### `deployer_sync_clones` `{clones:[{repo, dir}]}` → `{ok, results:[{repo, dir, ok, before?, after?, head?, match?, error?}]}`
+
+Untuk tiap pasangan repo↔clone live: clone wajib bersih (status
+porcelain kosong) lalu `git pull --ff-only`, hasilnya diverifikasi
+hash HEAD sesudah tarik sama dengan HEAD repo. Clone kotor atau bukan
+repo git dilewati dengan error per item — tidak pernah force-reset.
+`repo` adalah checkout sumber, `dir` clone live (path absolut atau
+`~/…` diizinkan untuk dir).
+
 ### `deployer_smoke` `{url}` → `{ok, url, status, load_ms, checks}`
 
 Memuat URL yang sudah ter-deploy (http/https absolut) dan memeriksa:

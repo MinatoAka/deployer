@@ -1891,6 +1891,245 @@ export async function ciDownloadArtifact(
   }
 }
 
+export interface BackgroundJobMeta {
+  id: string
+  name?: string
+  command: string[]
+  cwd_rel: string
+  started_at: string
+  started_at_ms: number
+  pid: number
+  timeout_ms?: number
+}
+
+const JOB_ID_RE = /^[a-z0-9]+-[a-f0-9]{8}$/
+
+function jobsDir(rootAbs: string): string {
+  return path.join(rootAbs, ".deployer-jobs")
+}
+
+/**
+ * Jalankan perintah argv terlepas (detached, tanpa shell) dengan output
+ * dialirkan ke .deployer-jobs/<id>.log — formalisasi pola detached yang
+ * selama ini dirakit manual via setsid/nohup untuk suite/build panjang
+ * yang harus bertahan melewati restart server. Metadata (termasuk argv
+ * apa adanya) tercatat di .deployer-jobs/<id>.json — jangan selipkan
+ * secret di argv.
+ */
+export async function startBackgroundJob(
+  root: string,
+  opts: { command?: unknown; name?: string; cwdRel?: string; timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<
+  | { ok: true; job_id: string; pid: number; log_path: string; started_at: string }
+  | { ok: false; error: string }
+> {
+  const fail = (error: string) => ({ ok: false as const, error })
+  const command = (Array.isArray(opts.command) ? opts.command : []).map((c) => (typeof c === "string" ? c : ""))
+  if (!command.length || command.length > 50 || command.some((c) => !c || c.length > 500)) {
+    return fail("command harus array string tidak kosong (maks. 50 item, tiap item maks. 500 char)")
+  }
+  if (!command[0].includes("/") && !findExecutable(command[0])) {
+    return fail(`program tidak ditemukan di PATH: ${command[0]}`)
+  }
+  const rootAbs = path.resolve(root)
+  const cwdAbs = path.resolve(rootAbs, (opts.cwdRel ?? "").trim() || ".")
+  if (cwdAbs !== rootAbs && !cwdAbs.startsWith(rootAbs + path.sep)) {
+    return fail(`cwd harus di dalam proyek: ${opts.cwdRel}`)
+  }
+  if (opts.signal?.aborted) return fail("dibatalkan")
+  const dir = jobsDir(rootAbs)
+  fs.mkdirSync(dir, { recursive: true })
+  const id = `${Date.now().toString(36)}-${crypto.randomBytes(4).toString("hex")}`
+  const logAbs = path.join(dir, `${id}.log`)
+  const metaAbs = path.join(dir, `${id}.json`)
+  const fd = fs.openSync(logAbs, "a")
+  let child: ReturnType<typeof spawn>
+  try {
+    child = spawn(command[0], command.slice(1), {
+      cwd: cwdAbs,
+      detached: true,
+      stdio: ["ignore", fd, fd],
+      env: process.env,
+    })
+  } catch (err) {
+    try { fs.closeSync(fd) } catch {}
+    return fail(`gagal menjalankan ${command[0]}: ${(err as Error).message}`)
+  }
+  try { fs.closeSync(fd) } catch {}
+  child.on("error", () => {})
+  if (!child.pid) return fail(`gagal menjalankan ${command[0]} (spawn error)`)
+  child.unref()
+  const startedAtMs = Date.now()
+  const meta: BackgroundJobMeta = {
+    id,
+    ...(opts.name?.trim() ? { name: opts.name.trim().slice(0, 80) } : {}),
+    command,
+    cwd_rel: path.relative(rootAbs, cwdAbs).split(path.sep).join("/") || ".",
+    started_at: new Date(startedAtMs).toISOString(),
+    started_at_ms: startedAtMs,
+    pid: child.pid,
+    ...(opts.timeoutMs ? { timeout_ms: opts.timeoutMs } : {}),
+  }
+  fs.writeFileSync(metaAbs, JSON.stringify(meta, null, 2) + "\n", "utf8")
+  return {
+    ok: true,
+    job_id: id,
+    pid: child.pid,
+    log_path: path.relative(rootAbs, logAbs).split(path.sep).join("/"),
+    started_at: meta.started_at,
+  }
+}
+
+/**
+ * Status job latar: running/done/runtime-timeout dari liveness PID +
+ * umur; ekor log dibaca dari file. Exit code proses detached tidak
+ * terekam (prosesnya bukan anak yang ditunggu siapa pun) — ekor log
+ * adalah buktinya. Tidak pernah membunuh apa pun.
+ */
+export async function jobStatus(
+  root: string,
+  opts: { jobId?: string } = {},
+): Promise<
+  | {
+      ok: true
+      job_id: string
+      name?: string
+      state: "running" | "running_timed_out" | "done"
+      pid: number
+      started_at: string
+      elapsed_ms: number
+      timeout_ms?: number
+      log_path: string
+      log_tail: string
+    }
+  | { ok: false; error: string }
+> {
+  const fail = (error: string) => ({ ok: false as const, error })
+  const jobId = String(opts.jobId ?? "").trim()
+  if (!JOB_ID_RE.test(jobId)) return fail("jobId tidak valid (format: <base36>-<8 hex>)")
+  const rootAbs = path.resolve(root)
+  const metaAbs = path.join(jobsDir(rootAbs), `${jobId}.json`)
+  let meta: BackgroundJobMeta
+  try {
+    meta = JSON.parse(fs.readFileSync(metaAbs, "utf8")) as BackgroundJobMeta
+  } catch {
+    return fail(`job tidak ditemukan: ${jobId}`)
+  }
+  let alive = false
+  if (meta.pid > 0) {
+    try {
+      process.kill(meta.pid, 0)
+      alive = true
+    } catch (err) {
+      alive = (err as NodeJS.ErrnoException).code === "EPERM"
+    }
+  }
+  const elapsed = Math.max(0, Date.now() - meta.started_at_ms)
+  const state = alive ? (meta.timeout_ms && elapsed > meta.timeout_ms ? "running_timed_out" : "running") : "done"
+  const logAbs = path.join(jobsDir(rootAbs), `${jobId}.log`)
+  let logTail = ""
+  try {
+    const buf = fs.readFileSync(logAbs)
+    const tail = buf.subarray(Math.max(0, buf.length - 65536)).toString("utf8")
+    logTail = tail.split("\n").filter(Boolean).slice(-40).join("\n").slice(-4000)
+  } catch {}
+  return {
+    ok: true,
+    job_id: jobId,
+    ...(meta.name ? { name: meta.name } : {}),
+    state,
+    pid: meta.pid,
+    started_at: meta.started_at,
+    elapsed_ms: elapsed,
+    ...(meta.timeout_ms ? { timeout_ms: meta.timeout_ms } : {}),
+    log_path: path.relative(rootAbs, logAbs).split(path.sep).join("/"),
+    log_tail: logTail,
+  }
+}
+
+export interface CloneSyncInput {
+  repo?: unknown
+  dir?: unknown
+}
+
+export interface CloneSyncResult {
+  repo: string
+  dir: string
+  ok: boolean
+  before?: string
+  after?: string
+  head?: string
+  match?: boolean
+  error?: string
+}
+
+function expandHome(p: string): string {
+  if (p === "~") return os.homedir()
+  if (p.startsWith("~/")) return path.join(os.homedir(), p.slice(2))
+  return p
+}
+
+/**
+ * Majukan clone live plugin ke HEAD repo pasangannya dengan
+ * `git pull --ff-only` — hanya untuk clone bersih; clone kotor atau
+ * bukan repo git dilewati dengan error per item, tidak pernah force.
+ * Hasilnya memverifikasi hash sesudah tarik sama dengan HEAD repo.
+ */
+export async function syncLiveClones(
+  root: string,
+  opts: { clones?: CloneSyncInput[]; signal?: AbortSignal } = {},
+): Promise<{ ok: boolean; results: CloneSyncResult[]; error?: string }> {
+  const rootAbs = path.resolve(root)
+  const items = Array.isArray(opts.clones) ? opts.clones : []
+  if (!items.length || items.length > 10) {
+    return { ok: false, results: [], error: "clones harus array 1-10 pasangan {repo, dir}" }
+  }
+  const results: CloneSyncResult[] = []
+  for (const raw of items) {
+    const repoInput = typeof raw?.repo === "string" ? raw.repo.trim() : ""
+    const dirInput = typeof raw?.dir === "string" ? raw.dir.trim() : ""
+    if (!repoInput || !dirInput) {
+      results.push({ repo: repoInput, dir: dirInput, ok: false, error: "repo dan dir wajib diisi" })
+      continue
+    }
+    const repoAbs = path.resolve(rootAbs, expandHome(repoInput))
+    const dirAbs = path.resolve(rootAbs, expandHome(dirInput))
+    const base: CloneSyncResult = { repo: repoInput, dir: dirAbs, ok: false }
+    const repoHeadRes = await git(repoAbs, ["rev-parse", "HEAD"], opts.signal)
+    const repoHead = repoHeadRes.output.trim()
+    if (repoHeadRes.code !== 0 || !/^[0-9a-f]{40}$/i.test(repoHead)) {
+      results.push({ ...base, error: `repo tidak terbaca: ${repoInput}` })
+      continue
+    }
+    const topRes = await git(dirAbs, ["rev-parse", "--show-toplevel"], opts.signal)
+    if (topRes.code !== 0) {
+      results.push({ ...base, head: repoHead, error: `dir bukan git repo: ${dirInput}` })
+      continue
+    }
+    const before = (await git(dirAbs, ["rev-parse", "HEAD"], opts.signal)).output.trim()
+    const statusRes = await git(dirAbs, ["status", "--porcelain"], opts.signal)
+    if (statusRes.code !== 0 || statusRes.output.trim()) {
+      results.push({ ...base, before, head: repoHead, error: "clone kotor — dilewati (commit/stash dulu)" })
+      continue
+    }
+    const pull = await runCapture({
+      program: "git",
+      args: ["-C", dirAbs, "pull", "--ff-only"],
+      cwd: rootAbs,
+      timeoutMs: 120000,
+      signal: opts.signal,
+      maxOutputChars: 200_000,
+    })
+    if (pull.spawnError || pull.code !== 0) {
+      results.push({ ...base, before, head: repoHead, error: pull.spawnError ?? `git pull exit ${pull.code}: ${pull.output.slice(-200)}` })
+      continue
+    }
+    const after = (await git(dirAbs, ["rev-parse", "HEAD"], opts.signal)).output.trim()
+    results.push({ ...base, ok: after === repoHead, before, after, head: repoHead, match: after === repoHead })
+  }
+  return { ok: results.every((r) => r.ok), results }
+}
+
 // --- release one-shot: orkestrasi baku dengan gate berurutan ------------------
 
 export interface OrchestrateOptions {
