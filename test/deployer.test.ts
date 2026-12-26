@@ -7,7 +7,7 @@ import * as crypto from "node:crypto"
 import { DatabaseSync } from "node:sqlite"
 import { execFileSync } from "node:child_process"
 import plugin, { detectDeployIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
-import { bumpVersion, checkAssetDigest, checkRelease, ciStatus, ciWait, createGithubRelease, detectVersionSources, orchestrateRelease, packageDir, syncDeps, zipBuffer } from "../src/release.ts"
+import { bumpVersion, checkAssetDigest, checkRelease, ciStatus, ciWait, ciDownloadArtifact, createGithubRelease, detectVersionSources, orchestrateRelease, packageDir, syncDeps, zipBuffer } from "../src/release.ts"
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "deployer-test-"))
@@ -182,7 +182,7 @@ describe("auto on/off (context hook)", () => {
 })
 
 describe("wiring + gate publish", () => {
-  test("delapan belas tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
+  test("sembilan belas tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).allowPublish, false)
     assert.equal(resolveOptions({ allowPublish: true }).allowPublish, true)
@@ -192,6 +192,7 @@ describe("wiring + gate publish", () => {
       [
         "deployer_cache_prune",
         "deployer_check_release",
+        "deployer_ci_download_artifact",
         "deployer_ci_race",
         "deployer_ci_status",
         "deployer_ci_wait",
@@ -1350,5 +1351,62 @@ describe("ci_status / ci_wait ad-hoc + git index.lock sadar", () => {
       if (prev === undefined) delete process.env.DEPLOYER_INDEX_LOCK_TIMEOUT_MS
       else process.env.DEPLOYER_INDEX_LOCK_TIMEOUT_MS = prev
     }
+  })
+
+  function fakeGhDownload(parent: string): string {
+    const binDir = path.join(parent, "fakebin-dl")
+    fs.mkdirSync(binDir, { recursive: true })
+    const script = [
+      "#!/bin/sh",
+      'case "$1" in',
+      "  api) echo '{\"artifacts\":[{\"name\":\"apk-debug\",\"expired\":false},{\"name\":\"logs\",\"expired\":false}]}' ;;",
+      "  run)",
+      '    name=""; dir=""; prev=""',
+      '    for a in "$@"; do case "$prev" in --name) name="$a" ;; --dir) dir="$a" ;; esac; prev="$a"; done',
+      '    mkdir -p "$dir/outputs/apk/debug"',
+      '    if [ "$name" = "apk-debug" ]; then printf \'fake-apk-content\' > "$dir/outputs/apk/debug/app-debug.apk"; else printf \'log\' > "$dir/run.log"; fi',
+      "    ;;",
+      "esac",
+      "exit 0",
+      "",
+    ].join("\n")
+    fs.writeFileSync(path.join(binDir, "gh"), script)
+    fs.chmodSync(path.join(binDir, "gh"), 0o755)
+    return binDir
+  }
+
+  test("ciDownloadArtifact: artifact APK terunduh ke build/, overwrite dijaga", async () => {
+    const { root } = ciFixture()
+    const binDir = fakeGhDownload(root)
+    await withFakeGh(binDir, async () => {
+      const r = await ciDownloadArtifact(root, { runId: "42", artifact: "apk-debug", repo: "example/app" })
+      assert.equal(r.ok, true, JSON.stringify(r))
+      if (r.ok) {
+        assert.deepEqual(r.files, ["build/outputs/apk/debug/app-debug.apk"])
+        assert.equal(r.dest_dir, "build")
+        assert.equal(fs.readFileSync(path.join(root, "build/outputs/apk/debug/app-debug.apk"), "utf8"), "fake-apk-content")
+      }
+      const again = await ciDownloadArtifact(root, { runId: "42", artifact: "apk-debug", repo: "example/app" })
+      assert.equal(again.ok, false)
+      if (!again.ok) assert.match(again.error ?? "", /overwrite/)
+      const forced = await ciDownloadArtifact(root, { runId: "42", artifact: "apk-debug", repo: "example/app", overwrite: true })
+      assert.equal(forced.ok, true, JSON.stringify(forced))
+    })
+  })
+
+  test("ciDownloadArtifact: artifact tanpa apk dan nama ambigu ditolak dengan daftar jelas", async () => {
+    const { root } = ciFixture()
+    const binDir = fakeGhDownload(root)
+    await withFakeGh(binDir, async () => {
+      const noApk = await ciDownloadArtifact(root, { runId: "42", artifact: "logs", repo: "example/app" })
+      assert.equal(noApk.ok, false)
+      if (!noApk.ok) assert.match(noApk.error ?? "", /tidak memuat file \.apk/)
+      const ambiguous = await ciDownloadArtifact(root, { runId: "42", repo: "example/app" })
+      assert.equal(ambiguous.ok, false)
+      if (!ambiguous.ok) assert.match(ambiguous.error ?? "", /apk-debug/)
+      const badRun = await ciDownloadArtifact(root, { runId: "bukan-angka", repo: "example/app" })
+      assert.equal(badRun.ok, false)
+      if (!badRun.ok) assert.match(badRun.error ?? "", /runId/)
+    })
   })
 })

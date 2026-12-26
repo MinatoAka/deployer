@@ -9,6 +9,7 @@ import {
   checkRelease,
   ciStatus,
   ciWait,
+  ciDownloadArtifact,
   createGithubRelease,
   normalizeTag,
   packageDir,
@@ -586,7 +587,33 @@ function buildTools(state: State) {
     return jsonResult({ ok, checks })
   }
 
-  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool, ciRace: ciRaceTool, ciStatus: ciStatusTool, ciWait: ciWaitTool, release: releaseTool, databaseStatus: databaseStatusTool, databaseBackup: databaseBackupTool, logPrune: logPruneTool, storageStatus: storageStatusTool, cachePrune: cachePruneTool, receipts: receiptsTool, doctor: doctorTool }
+  const ciDownloadArtifactTool = async (input: any, ctx: any) => {
+    const timeoutMs =
+      typeof input?.timeoutMs === "number" && Number.isFinite(input.timeoutMs)
+        ? Math.min(1800000, Math.max(1000, Math.round(input.timeoutMs)))
+        : undefined
+    const r = await ciDownloadArtifact(root, {
+      runId: typeof input?.runId === "number" ? String(Math.round(input.runId)) : str(input?.runId) || undefined,
+      artifact: str(input?.artifact) || undefined,
+      repo: str(input?.repo) || undefined,
+      destDir: str(input?.destDir) || undefined,
+      overwrite: input?.overwrite === true,
+      timeoutMs,
+      signal: ctx?.signal,
+    })
+    if (!r.ok) return jsonResult({ ok: false, error: r.error })
+    return jsonResult({
+      ok: true,
+      run_id: r.run_id,
+      repo: r.repo,
+      artifact: r.artifact,
+      dest_dir: r.dest_dir,
+      files: r.files,
+      bytes: r.bytes,
+    })
+  }
+
+  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool, ciRace: ciRaceTool, ciStatus: ciStatusTool, ciWait: ciWaitTool, ciDownloadArtifact: ciDownloadArtifactTool, release: releaseTool, databaseStatus: databaseStatusTool, databaseBackup: databaseBackupTool, logPrune: logPruneTool, storageStatus: storageStatusTool, cachePrune: cachePruneTool, receipts: receiptsTool, doctor: doctorTool }
 }
 
 const checkSchema = {
@@ -1169,6 +1196,40 @@ export default Plugin.define({
         },
         options: { namespace: "deployer", codemode: true },
         execute: tools.ciWait,
+      })
+      editor.add({
+        name: "ci_download_artifact",
+        description:
+          "Download one GitHub Actions run artifact (must contain .apk files) into a project directory (default build/) — completes the CI-build -> local-audit flow so builder_apk_studio with build:false can audit/gate the CI-built APK without building locally. Existing files are only overwritten with overwrite:true. Nothing from the artifact is executed; audit/fix decisions stay with the caller.",
+        input: {
+          type: "object",
+          properties: {
+            runId: { type: "string", description: "GitHub Actions run id (required, digits only)" },
+            artifact: { type: "string", description: "Artifact name (required when the run has more than one active artifact)" },
+            repo: { type: "string", description: "owner/name (default: origin remote of the project)" },
+            destDir: { type: "string", description: "Destination dir inside the project (default: build)" },
+            overwrite: { type: "boolean", description: "Overwrite existing files in destDir (default false)" },
+            timeoutMs: { type: "integer", minimum: 1000, maximum: 1800000 },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            run_id: { type: "number" },
+            repo: { type: "string" },
+            artifact: { type: "string" },
+            dest_dir: { type: "string" },
+            files: { type: "array", items: { type: "string" } },
+            bytes: { type: "number" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "deployer", codemode: true },
+        execute: tools.ciDownloadArtifact,
       })
       editor.add({
         name: "release",

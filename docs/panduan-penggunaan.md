@@ -293,6 +293,20 @@ menggantung tanpa jawaban. Satu panggilan ini menggantikan loop
 shell polling manual agen untuk push biasa. Penungguan di dalam
 `deployer_release` memakai mesin yang sama.
 
+### `deployer_ci_download_artifact` `{runId, artifact?, repo?, destDir?, overwrite?, timeoutMs?}` → `{ok, run_id, repo, artifact, dest_dir, files, bytes}`
+
+Penutup alur CI-build → audit lokal: unduh satu artifact dari run CI
+(wajib berisi minimal satu `.apk`; nama wajib dipilih bila run punya
+lebih dari satu artifact aktif) dan salin APK-nya ke folder proyek
+(default `build/`, harus di dalam proyek) — di situlah
+`builder_apk_studio {build: false}` akan menemukannya untuk audit
+statis/keamanan, scan slop sumber, dan gerbang `failOnSlop`, tanpa
+pernah membangun APK di mesin ini. File yang sudah ada hanya
+ditimpanya bila `overwrite: true` (semua target dicek dulu sebelum
+ada yang disalin); artifact tanpa `.apk` ditolak dengan daftar nama
+artifact yang tersedia. Tidak ada apa pun dari artifact yang
+dieksekusi — keputusan audit dan perbaikan tetap di pemanggil.
+
 ### `deployer_smoke` `{url}` → `{ok, url, status, load_ms, checks}`
 
 Memuat URL yang sudah ter-deploy (http/https absolut) dan memeriksa:

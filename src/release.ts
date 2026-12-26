@@ -1,4 +1,5 @@
 import * as fs from "node:fs"
+import * as os from "node:os"
 import * as path from "node:path"
 import * as crypto from "node:crypto"
 import * as zlib from "node:zlib"
@@ -1743,6 +1744,150 @@ export async function ciWait(
       }
     }
     await new Promise((res) => setTimeout(res, 5000))
+  }
+}
+
+export interface CiDownloadArtifactResult {
+  ok: boolean
+  run_id?: number
+  repo?: string
+  artifact?: string
+  dest_dir?: string
+  files?: string[]
+  bytes?: number
+  error?: string
+}
+
+function parseGithubRepoSlug(raw: string): string | undefined {
+  const t = raw.trim()
+  const m =
+    t.match(/github\.com[:/]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?$/) ??
+    t.match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/)
+  return m ? `${m[1]}/${m[2]}` : undefined
+}
+
+/**
+ * Unduh satu artifact dari run CI ke folder proyek (default build/) —
+ * penutup alur "CI yang build, lokal yang audit": APK hasil CI
+ * diletakkan di tempat yang dicari builder_apk_studio (build:false),
+ * tanpa pernah membangun APK di mesin ini. Artifact wajib memuat
+ * minimal satu .apk; file yang sudah ada hanya ditimpa bila
+ * overwrite:true (semua target dicek dulu sebelum ada yang disalin).
+ */
+export async function ciDownloadArtifact(
+  root: string,
+  opts: { runId?: string; artifact?: string; repo?: string; destDir?: string; overwrite?: boolean; timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<CiDownloadArtifactResult> {
+  const fail = (error: string): CiDownloadArtifactResult => ({ ok: false, error })
+  const runIdRaw = String(opts.runId ?? "").trim()
+  if (!/^\d+$/.test(runIdRaw)) return fail("runId wajib berupa angka run id GitHub Actions")
+  const ghPath = findExecutable("gh")
+  if (!ghPath) return fail("gh tidak ditemukan di PATH — install GitHub CLI dulu")
+  let repo = parseGithubRepoSlug(opts.repo ?? "")
+  if (!repo) {
+    const remote = await git(root, ["remote", "get-url", "origin"], opts.signal)
+    repo = parseGithubRepoSlug(remote.output)
+  }
+  if (!repo) return fail("tidak bisa menentukan repo GitHub — beri input repo (owner/name)")
+  const rootAbs = path.resolve(root)
+  const destAbs = path.resolve(rootAbs, (opts.destDir ?? "").trim() || "build")
+  if (destAbs !== rootAbs && !destAbs.startsWith(rootAbs + path.sep)) {
+    return fail(`destDir harus di dalam proyek: ${opts.destDir}`)
+  }
+  const listRes = await runCapture({
+    program: ghPath,
+    args: ["api", `repos/${repo}/actions/runs/${runIdRaw}/artifacts?per_page=100`],
+    cwd: root,
+    timeoutMs: 30000,
+    signal: opts.signal,
+  })
+  if (listRes.spawnError || listRes.code !== 0) {
+    return fail(listRes.spawnError ?? `gh api artifacts exit ${listRes.code}: ${listRes.output.slice(-200)}`)
+  }
+  let available: Array<{ name: string }> = []
+  try {
+    const parsed = JSON.parse(listRes.output) as { artifacts?: Array<{ name?: string; expired?: boolean }> }
+    available = (parsed.artifacts ?? []).flatMap((a) =>
+      typeof a.name === "string" && a.name && a.expired !== true ? [{ name: a.name }] : [],
+    )
+  } catch {
+    return fail("output gh api artifacts tidak bisa diparse")
+  }
+  const wanted = (opts.artifact ?? "").trim()
+  const chosen = wanted ? available.find((a) => a.name === wanted) : available.length === 1 ? available[0] : undefined
+  if (!chosen) {
+    return fail(
+      wanted
+        ? `artifact "${wanted}" tidak ditemukan di run ${runIdRaw} (tersedia: ${available.map((a) => a.name).join(", ") || "tidak ada"})`
+        : `run ${runIdRaw} punya ${available.length} artifact aktif — tentukan nama artifact-nya (tersedia: ${available.map((a) => a.name).join(", ")})`,
+    )
+  }
+  const staging = fs.mkdtempSync(path.join(os.tmpdir(), "deployer-artifact-"))
+  try {
+    const timeoutMs = Math.min(1800000, Math.max(1000, Math.round(opts.timeoutMs ?? 300000)))
+    const dl = await runCapture({
+      program: ghPath,
+      args: ["run", "download", runIdRaw, "--repo", repo, "--name", chosen.name, "--dir", staging],
+      cwd: root,
+      timeoutMs,
+      signal: opts.signal,
+    })
+    if (dl.spawnError || dl.code !== 0) {
+      return fail(dl.spawnError ?? `gh run download exit ${dl.code}: ${dl.output.slice(-300)}`)
+    }
+    const apks: string[] = []
+    let visited = 0
+    const walk = (dir: string, depth: number): void => {
+      if (depth > 6 || visited++ > 5000) return
+      let entries: fs.Dirent[]
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true })
+      } catch {
+        return
+      }
+      for (const e of entries) {
+        const abs = path.join(dir, e.name)
+        if (e.isDirectory()) walk(abs, depth + 1)
+        else if (e.isFile() && e.name.toLowerCase().endsWith(".apk")) {
+          try {
+            if (fs.statSync(abs).size > 0) apks.push(abs)
+          } catch {}
+        }
+      }
+    }
+    walk(staging, 0)
+    if (!apks.length) {
+      return fail(`artifact "${chosen.name}" tidak memuat file .apk — tool ini khusus alur APK; unduh manual untuk artifact lain`)
+    }
+    const planned = apks.map((abs) => ({ from: abs, to: path.join(destAbs, path.relative(staging, abs)) }))
+    if (!opts.overwrite) {
+      const conflict = planned.find((p) => fs.existsSync(p.to))
+      if (conflict) {
+        return fail(`file sudah ada: ${path.relative(rootAbs, conflict.to)} — pakai overwrite:true untuk menimpa`)
+      }
+    }
+    let bytes = 0
+    const files: string[] = []
+    for (const p of planned) {
+      fs.mkdirSync(path.dirname(p.to), { recursive: true })
+      fs.copyFileSync(p.from, p.to)
+      bytes += fs.statSync(p.to).size
+      files.push(path.relative(rootAbs, p.to).split(path.sep).join("/"))
+    }
+    files.sort()
+    return {
+      ok: true,
+      run_id: Number(runIdRaw),
+      repo,
+      artifact: chosen.name,
+      dest_dir: path.relative(rootAbs, destAbs).split(path.sep).join("/") || ".",
+      files,
+      bytes,
+    }
+  } finally {
+    try {
+      fs.rmSync(staging, { recursive: true, force: true })
+    } catch {}
   }
 }
 

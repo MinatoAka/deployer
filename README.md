@@ -33,6 +33,7 @@ sisi produksi artefak adalah plugin **builder**
 | `deployer_smoke` | Verifikasi URL yang sudah ter-deploy: status HTTP, content-type, CSP, judul halaman, waktu muat. |
 | `deployer_ci_race` | Dispatch workflow race test di GitHub dan tunggu hasilnya — jalur race detector dari mesin yang tidak mendukungnya lokal (VA 39-bit). |
 | `deployer_ci_status` / `deployer_ci_wait` | Status / tunggu-sampai-selesai run CI untuk sha+branch di luar jalur rilis, dengan timeout berstatus parsial yang jelas. |
+| `deployer_ci_download_artifact` | Unduh satu artifact run CI (wajib berisi `.apk`) ke `build/` (default) — melengkapi alur CI-build → audit lokal `builder_apk_studio {build:false}` tanpa build APK lokal; file yang sudah ada hanya ditimpa dengan `overwrite:true`. |
 | `deployer_release` | Rilis penuh one-shot dengan gate berurutan: check → push+tag → package lokal paralel dengan CI main → join → publish → verifikasi aset (nama + SHA256 `digest` GitHub vs artefak lokal + ukuran) → CI tag. Digate `allowPublish`, `dryRun` untuk rencana. |
 | `deployer_rollback` | Rencana rollback ke tag sebelumnya — langkah konkret, tidak pernah dieksekusi diam-diam. |
 | `deployer_database_status` | Inspeksi SQLite proyek tanpa mengubah apa pun: quick_check, journal mode, jumlah baris per tabel, migrasi applied vs pending (dari tabel tracking), statement destruktif di migrasi pending. |
@@ -57,13 +58,13 @@ deployer/
 ├── .github/workflows/ci.yml   CI: test + typecheck
 ├── docs/                      Dokumentasi lengkap (lihat bawah)
 ├── src/
-│   ├── index.ts               Registrasi plugin, 18 tool deployer_*
+│   ├── index.ts               Registrasi plugin, 19 tool deployer_*
 │   ├── release.ts             Git/versi/packaging ZIP+SHA256/gh release/smoke/rollback
 │   ├── database.ts            Inspeksi + backup SQLite (node:sqlite), status migrasi
 │   ├── log-prune.ts           Prune opencode.log in-place (ambang + ekor terbaru)
 │   ├── storage.ts             Doctor storage (tanpa ikut symlink/bind) + prune cache allowlist
 │   └── http.ts                Fetch dengan timeout bersama
-├── test/deployer.test.ts      60 test (pure logic + wiring + hook auto on/off + git/release fixture + fleet sync + ci race + rebuild package + orkestrasi rilis paralel + ciStatus/ciWait short-SHA/git-lock + database status/backup + log prune + storage/cache + receipts + doctor + asset digest)
+├── test/deployer.test.ts      62 test (pure logic + wiring + hook auto on/off + git/release fixture + fleet sync + ci race + rebuild package + orkestrasi rilis paralel + ciStatus/ciWait short-SHA/git-lock + database status/backup + log prune + storage/cache + receipts + doctor + asset digest)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

@@ -201,3 +201,19 @@ di Cargo.toml root yang hanya berisi `[workspace]`.
   memang gaya file ini.
 - Hasil suite penuh v0.15.2: tests 60, suites 15, pass 60, fail 0
   (duration_ms 60486.271383); typecheck bersih.
+
+## v0.16.0 — ci_download_artifact: penutup alur CI-build → audit lokal
+
+- Tool baru `deployer_ci_download_artifact`: mengunduh satu artifact
+  run CI (wajib berisi `.apk`) ke `build/` (default, wajib di dalam
+  proyek) lewat `gh api` + `gh run download` sebagai argv — APK hasil
+  CI lalu diaudit lokal lewat `builder_apk_studio {build: false}`
+  tanpa membangun APK di mesin ini. Konflik file hanya ditimpa
+  dengan `overwrite: true` (semua target dicek dulu sebelum ada yang
+  disalin); artifact tanpa `.apk`, nama ambigu, dan runId tak valid
+  ditolak dengan pesan jelas. Daftar tool terdaftar kini 19.
+- Test baru (2): unduhan sukses + jaga overwrite, penolakan artifact
+  tanpa apk/nama ambigu/runId invalid (gh palsu di PATH).
+
+Hasil suite penuh v0.16.0: tests 62, suites 15, pass 62, fail 0
+(duration_ms 106693.312616); typecheck bersih.
