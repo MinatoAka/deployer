@@ -280,7 +280,7 @@ Hasil suite penuh v0.19.0: tests 67, suites 15, pass 67, fail 0
   via deployer" yang teramati di sesi lain: jalur resmi kini
   semudah jalur pintasnya. Daftar tool terdaftar kini 25.
 - Test baru (1): `createTag` atas fixture git + bare remote —
-  dryRun tanpa efek, tag sungguhan ter-push, format inválido dan
+  dryRun tanpa efek, tag sungguhan ter-push, format tidak valid dan
   duplikat ditolak. Daftar tool diperbarui 24 → 25.
 
 Hasil suite penuh v0.20.0: tests 68, suites 15, pass 68, fail 0
