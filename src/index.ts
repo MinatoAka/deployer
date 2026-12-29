@@ -9,6 +9,7 @@ import {
   checkRelease,
   ciStatus,
   ciWait,
+  ciFailureDigest,
   ciDownloadArtifact,
   startBackgroundJob,
   jobStatus,
@@ -411,6 +412,22 @@ function buildTools(state: State) {
     })
   }
 
+  const ciFailureDigestTool = async (input: any, ctx: any) => {
+    const r = await ciFailureDigest(root, {
+      runId: str(input?.runId) || undefined,
+      sha: str(input?.sha) || undefined,
+      branch: str(input?.branch) || undefined,
+      signal: ctx?.signal,
+    })
+    if (!r.ok) return jsonResult({ ok: false, failures: [], error: r.error })
+    return jsonResult({
+      ok: true,
+      run: r.run,
+      ...(r.url ? { url: r.url } : {}),
+      failures: r.failures,
+    })
+  }
+
   const releaseTool = async (input: any, ctx: any) => {
     const dryRun = input?.dryRun === true
     if (!options.allowPublish && !dryRun) {
@@ -657,7 +674,7 @@ function buildTools(state: State) {
     return jsonResult({ ok: r.ok, results: r.results, ...(r.error ? { error: r.error } : {}) })
   }
 
-  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool, ciRace: ciRaceTool, ciStatus: ciStatusTool, ciWait: ciWaitTool, ciDownloadArtifact: ciDownloadArtifactTool, jobStart: jobStartTool, jobStatus: jobStatusTool, syncClones: syncClonesTool, release: releaseTool, databaseStatus: databaseStatusTool, databaseBackup: databaseBackupTool, logPrune: logPruneTool, storageStatus: storageStatusTool, cachePrune: cachePruneTool, receipts: receiptsTool, doctor: doctorTool }
+  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool, ciRace: ciRaceTool, ciStatus: ciStatusTool, ciWait: ciWaitTool, ciFailureDigest: ciFailureDigestTool, ciDownloadArtifact: ciDownloadArtifactTool, jobStart: jobStartTool, jobStatus: jobStatusTool, syncClones: syncClonesTool, release: releaseTool, databaseStatus: databaseStatusTool, databaseBackup: databaseBackupTool, logPrune: logPruneTool, storageStatus: storageStatusTool, cachePrune: cachePruneTool, receipts: receiptsTool, doctor: doctorTool }
 }
 
 const checkSchema = {
@@ -1240,6 +1257,47 @@ export default Plugin.define({
         },
         options: { namespace: "deployer", codemode: true },
         execute: tools.ciWait,
+      })
+      editor.add({
+        name: "ci_failure_digest",
+        description:
+          "Summarize CI failures into a compact structured digest instead of raw logs: for the run of a commit+branch (default HEAD + current branch, or an explicit runId) return per failed job {run, job, failed_step, first_error} — the first error line of the failed step, capped at 500 chars. Read-only; replaces pasting `gh run view --log-failed` output into context.",
+        input: {
+          type: "object",
+          properties: {
+            sha: { type: "string", description: "Commit SHA (default: HEAD)" },
+            branch: { type: "string", description: "Branch or tag name as headBranch (default: current branch)" },
+            runId: { type: "string", description: "Explicit run id — skips the sha/branch lookup" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            run: { type: "number" },
+            url: { type: "string" },
+            failures: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  run: { type: "number" },
+                  job: { type: "string" },
+                  failed_step: { type: "string" },
+                  first_error: { type: "string" },
+                },
+                required: ["run", "job", "failed_step", "first_error"],
+                additionalProperties: true,
+              },
+            },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "deployer", codemode: true },
+        execute: tools.ciFailureDigest,
       })
       editor.add({
         name: "ci_download_artifact",

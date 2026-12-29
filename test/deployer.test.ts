@@ -7,7 +7,7 @@ import * as crypto from "node:crypto"
 import { DatabaseSync } from "node:sqlite"
 import { execFileSync } from "node:child_process"
 import plugin, { detectDeployIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
-import { bumpVersion, checkAssetDigest, checkRelease, ciStatus, ciWait, ciDownloadArtifact, startBackgroundJob, jobStatus, syncLiveClones, createGithubRelease, detectVersionSources, orchestrateRelease, packageDir, syncDeps, zipBuffer } from "../src/release.ts"
+import { bumpVersion, checkAssetDigest, checkRelease, ciStatus, ciWait, ciFailureDigest, ciDownloadArtifact, startBackgroundJob, jobStatus, syncLiveClones, createGithubRelease, detectVersionSources, orchestrateRelease, packageDir, syncDeps, zipBuffer } from "../src/release.ts"
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "deployer-test-"))
@@ -182,7 +182,7 @@ describe("auto on/off (context hook)", () => {
 })
 
 describe("wiring + gate publish", () => {
-  test("dua puluh dua tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
+  test("dua puluh tiga tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).allowPublish, false)
     assert.equal(resolveOptions({ allowPublish: true }).allowPublish, true)
@@ -193,6 +193,7 @@ describe("wiring + gate publish", () => {
         "deployer_cache_prune",
         "deployer_check_release",
         "deployer_ci_download_artifact",
+        "deployer_ci_failure_digest",
         "deployer_ci_race",
         "deployer_ci_status",
         "deployer_ci_wait",
@@ -1410,6 +1411,72 @@ describe("ci_status / ci_wait ad-hoc + git index.lock sadar", () => {
       const badRun = await ciDownloadArtifact(root, { runId: "bukan-angka", repo: "example/app" })
       assert.equal(badRun.ok, false)
       if (!badRun.ok) assert.match(badRun.error ?? "", /runId/)
+    })
+  })
+
+  test("ciFailureDigest: digest {run, job, failed_step, first_error} dari job yang gagal", async () => {
+    const { root, sha } = ciFixture()
+    const binDir = path.join(root, "fakebin-digest")
+    fs.mkdirSync(binDir, { recursive: true })
+    const runs = JSON.stringify([
+      {
+        databaseId: 42,
+        status: "completed",
+        conclusion: "failure",
+        url: "https://github.com/example/app/actions/runs/42",
+        headSha: sha,
+        headBranch: "main",
+        startedAt: "2026-12-15T00:00:00Z",
+        updatedAt: "2026-12-15T00:03:00Z",
+      },
+    ])
+    const jobsJson = JSON.stringify({
+      url: "https://github.com/example/app/actions/runs/42",
+      jobs: [
+        { name: "build", conclusion: "failure", steps: [{ name: "Checkout", conclusion: "success" }, { name: "Test", conclusion: "failure" }] },
+        { name: "lint", conclusion: "success", steps: [] },
+      ],
+    })
+    const script = [
+      "#!/bin/sh",
+      'case "$1 $2" in',
+      `  "run list") echo '${runs}' ;;`,
+      '  "run view")',
+      '    case "$4" in',
+      `      --json) echo '${jobsJson}' ;;`,
+      "      --log-failed) printf 'build\\tTest\\t2026-12-15T00:02:00.0000000Z ##[error]Process completed with exit code 1.\\nbuild\\tTest\\t2026-12-15T00:02:01.0000000Z baris kedua\\n' ;;",
+      "    esac",
+      "    ;;",
+      "esac",
+      "exit 0",
+      "",
+    ].join("\n")
+    fs.writeFileSync(path.join(binDir, "gh"), script)
+    fs.chmodSync(path.join(binDir, "gh"), 0o755)
+    await withFakeGh(binDir, async () => {
+      // Path lookup sha+branch (default HEAD + branch aktif).
+      const r = await ciFailureDigest(root, {})
+      assert.equal(r.ok, true, JSON.stringify(r))
+      if (r.ok) {
+        assert.equal(r.run, 42)
+        assert.deepEqual(r.failures, [
+          {
+            run: 42,
+            url: "https://github.com/example/app/actions/runs/42",
+            job: "build",
+            failed_step: "Test",
+            first_error: "##[error]Process completed with exit code 1.",
+          },
+        ])
+      }
+      // Path runId eksplisit: hasil sama tanpa lookup.
+      const byId = await ciFailureDigest(root, { runId: "42" })
+      assert.equal(byId.ok, true, JSON.stringify(byId))
+      if (byId.ok) {
+        assert.equal(byId.run, 42)
+        assert.equal(byId.failures.length, 1)
+        assert.equal(byId.failures[0].failed_step, "Test")
+      }
     })
   })
 

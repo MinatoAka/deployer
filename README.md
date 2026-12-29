@@ -34,6 +34,7 @@ sisi produksi artefak adalah plugin **builder**
 | `deployer_ci_race` | Dispatch workflow race test di GitHub dan tunggu hasilnya — jalur race detector dari mesin yang tidak mendukungnya lokal (VA 39-bit). |
 | `deployer_ci_status` / `deployer_ci_wait` | Status / tunggu-sampai-selesai run CI untuk sha+branch di luar jalur rilis, dengan timeout berstatus parsial yang jelas. |
 | `deployer_ci_download_artifact` | Unduh satu artifact run CI (wajib berisi `.apk`) ke `build/` (default) — melengkapi alur CI-build → audit lokal `builder_apk_studio {build:false}` tanpa build APK lokal; file yang sudah ada hanya ditimpa dengan `overwrite:true`. |
+| `deployer_ci_failure_digest` | Ringkas kegagalan run CI menjadi digest terstruktur per job gagal `{run, job, failed_step, first_error}` (baris error pertama, dibatasi 500 char) — pengganti menempel log mentah `gh run view --log-failed` ke konteks. |
 | `deployer_job_start` / `deployer_job_status` | Jalankan perintah argv terlepas (detached, tanpa shell) dengan output ke `.deployer-jobs/<job_id>.log`, lalu laporkan status + ekor lognya — pola suite/build panjang yang tahan restart; tidak ada yang dieksekusi otomatis dari hasil job. |
 | `deployer_sync_clones` | Majukan clone live plugin ke HEAD repo pasangannya (`git pull --ff-only`, hanya clone bersih) dan verifikasi hash-nya sama per pasangan; clone kotor/bukan repo dilewati dengan error jelas, tidak pernah force-reset. |
 | `deployer_release` | Rilis penuh one-shot dengan gate berurutan: check → push+tag → package lokal paralel dengan CI main → join → publish → verifikasi aset (nama + SHA256 `digest` GitHub vs artefak lokal + ukuran) → CI tag. Digate `allowPublish`, `dryRun` untuk rencana. |
@@ -60,7 +61,7 @@ deployer/
 ├── .github/workflows/ci.yml   CI: test + typecheck
 ├── docs/                      Dokumentasi lengkap (lihat bawah)
 ├── src/
-│   ├── index.ts               Registrasi plugin, 22 tool deployer_*
+│   ├── index.ts               Registrasi plugin, 23 tool deployer_*
 │   ├── release.ts             Git/versi/packaging ZIP+SHA256/gh release/smoke/rollback
 │   ├── database.ts            Inspeksi + backup SQLite (node:sqlite), status migrasi
 │   ├── log-prune.ts           Prune opencode.log in-place (ambang + ekor terbaru)

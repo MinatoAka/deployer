@@ -238,3 +238,18 @@ Hasil suite penuh v0.16.0: tests 62, suites 15, pass 62, fail 0
 
 Hasil suite penuh v0.17.0: tests 65, suites 15, pass 65, fail 0
 (duration_ms 172292.13832); typecheck bersih.
+
+## v0.18.0 — ci_failure_digest: ringkasan kegagalan CI tanpa log mentah
+
+- Tool baru `deployer_ci_failure_digest`: untuk run CI sha+branch
+  (default HEAD + branch aktif) atau `runId` eksplisit, kembalikan
+  daftar per job gagal `{run, job, failed_step, first_error}` —
+  job/step dari `gh run view --json jobs`, baris error pertama dari
+  `gh run view --log-failed` (dibatasi 500 char, prioritas baris
+  `##[error]`/error/fail/exit code). Read-only, tanpa jaringan di luar
+  gh. Daftar tool terdaftar kini 23.
+- Test baru (1): digest dari job gagal + path runId eksplisit (gh
+  palsu di PATH); daftar tool terdaftar diperbarui 22 → 23.
+
+Hasil suite penuh v0.18.0: tests 66, suites 15, pass 66, fail 0
+(duration_ms 181944.616649); typecheck bersih.

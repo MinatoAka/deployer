@@ -1747,6 +1747,99 @@ export async function ciWait(
   }
 }
 
+export interface CiFailureDigest {
+  run: number
+  url?: string
+  job: string
+  failed_step: string
+  first_error: string
+}
+
+/**
+ * Ringkas kegagalan run CI menjadi daftar terstruktur
+ * {run, job, failed_step, first_error} — menggantikan kebiasaan
+ * menumpuk log mentah `gh run view --log-failed` ke konteks.
+ * Sumber: `gh run view <id> --json jobs` untuk job/step yang gagal,
+ * lalu `gh run view <id> --log-failed` untuk baris error pertama.
+ */
+export async function ciFailureDigest(
+  root: string,
+  opts: { runId?: string; sha?: string; branch?: string; signal?: AbortSignal } = {},
+): Promise<
+  | { ok: true; run: number; url?: string; failures: CiFailureDigest[] }
+  | { ok: false; error: string }
+> {
+  const ghPath = findExecutable("gh")
+  if (!ghPath) return { ok: false, error: "gh tidak ditemukan di PATH" }
+  let runId = (opts.runId ?? "").trim()
+  let url: string | undefined
+  if (!runId) {
+    const st = await ciStatus(root, { sha: opts.sha, branch: opts.branch, signal: opts.signal })
+    if (!st.ok) return { ok: false, error: st.error }
+    if (!st.found || !st.run) return { ok: false, error: "tidak ada run CI untuk target ini" }
+    runId = String(st.run.run_id)
+    url = st.run.url
+  }
+  const view = await runCapture({
+    program: ghPath,
+    args: ["run", "view", runId, "--json", "jobs,url"],
+    cwd: root,
+    timeoutMs: 30000,
+    signal: opts.signal,
+  })
+  if (view.spawnError || view.code !== 0) {
+    return { ok: false, error: view.spawnError ?? `gh run view exit ${view.code}` }
+  }
+  let parsed: any
+  try {
+    parsed = JSON.parse(view.output)
+  } catch {
+    return { ok: false, error: "output gh run view tidak bisa diparse" }
+  }
+  if (!url && typeof parsed.url === "string") url = parsed.url
+  const jobs: any[] = Array.isArray(parsed.jobs) ? parsed.jobs : []
+  const failedJobs = jobs.filter((j) => j.conclusion && j.conclusion !== "success" && j.conclusion !== "skipped")
+  if (!failedJobs.length) {
+    return { ok: true, run: Number(runId), ...(url ? { url } : {}), failures: [] }
+  }
+  // Ambil log gagal sekali; format baris: "<job>\t<step>\t<timestamp> <pesan>"
+  const log = await runCapture({
+    program: ghPath,
+    args: ["run", "view", runId, "--log-failed"],
+    cwd: root,
+    timeoutMs: 60000,
+    signal: opts.signal,
+    maxOutputChars: 2_000_000,
+  })
+  const logLines = log.code === 0 ? log.output.split("\n") : []
+  const firstErrorFor = (jobName: string, stepName: string): string => {
+    const candidates = logLines.filter((line) => {
+      const parts = line.split("\t")
+      if (parts.length < 3) return false
+      return parts[0].trim() === jobName && parts[1].trim() === stepName
+    })
+    const pick = candidates.find((l) => /##\[error\]|\berror\b|\bfail(ed|ure)?\b|exit code/i.test(l)) ?? candidates[0]
+    if (!pick) return ""
+    const parts = pick.split("\t")
+    const msg = parts.slice(2).join("\t").replace(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z\s*/, "").trim()
+    return msg.slice(0, 500)
+  }
+  const failures: CiFailureDigest[] = failedJobs.map((j) => {
+    const steps: any[] = Array.isArray(j.steps) ? j.steps : []
+    const failedStep = steps.find((s) => s.conclusion && s.conclusion !== "success" && s.conclusion !== "skipped")
+    const jobName = String(j.name ?? "")
+    const stepName = String(failedStep?.name ?? "")
+    return {
+      run: Number(runId),
+      ...(url ? { url } : {}),
+      job: jobName,
+      failed_step: stepName,
+      first_error: firstErrorFor(jobName, stepName),
+    }
+  })
+  return { ok: true, run: Number(runId), ...(url ? { url } : {}), failures }
+}
+
 export interface CiDownloadArtifactResult {
   ok: boolean
   run_id?: number
