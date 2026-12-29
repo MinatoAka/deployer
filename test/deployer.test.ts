@@ -7,7 +7,7 @@ import * as crypto from "node:crypto"
 import { DatabaseSync } from "node:sqlite"
 import { execFileSync } from "node:child_process"
 import plugin, { detectDeployIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
-import { bumpVersion, checkAssetDigest, checkRelease, ciStatus, ciWait, ciFailureDigest, ciDownloadArtifact, startBackgroundJob, jobStatus, syncLiveClones, createGithubRelease, detectVersionSources, orchestrateRelease, packageDir, syncDeps, zipBuffer } from "../src/release.ts"
+import { bumpVersion, checkAssetDigest, checkRelease, ciStatus, ciWait, ciFailureDigest, releaseNotesPreview, ciDownloadArtifact, startBackgroundJob, jobStatus, syncLiveClones, createGithubRelease, detectVersionSources, orchestrateRelease, packageDir, syncDeps, zipBuffer } from "../src/release.ts"
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "deployer-test-"))
@@ -182,7 +182,7 @@ describe("auto on/off (context hook)", () => {
 })
 
 describe("wiring + gate publish", () => {
-  test("dua puluh tiga tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
+  test("dua puluh empat tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).allowPublish, false)
     assert.equal(resolveOptions({ allowPublish: true }).allowPublish, true)
@@ -207,6 +207,7 @@ describe("wiring + gate publish", () => {
         "deployer_package",
         "deployer_receipts",
         "deployer_release",
+        "deployer_release_notes_preview",
         "deployer_rollback",
         "deployer_smoke",
         "deployer_storage_status",
@@ -1478,6 +1479,36 @@ describe("ci_status / ci_wait ad-hoc + git index.lock sadar", () => {
         assert.equal(byId.failures[0].failed_step, "Test")
       }
     })
+  })
+
+  test("releaseNotesPreview: notes sejak tag sebelumnya, sama dengan badan publish default", async () => {
+    const root = tempRoot()
+    const run = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "pipe" })
+    run("init", "-b", "main")
+    run("config", "user.email", "test@example.com")
+    run("config", "user.name", "Test")
+    fs.writeFileSync(path.join(root, "a.txt"), "satu\n")
+    run("add", "-A")
+    run("commit", "-m", "awal sebelum tag")
+    run("tag", "v0.1.0")
+    fs.writeFileSync(path.join(root, "b.txt"), "dua\n")
+    run("add", "-A")
+    run("commit", "-m", "fitur kedua")
+    fs.writeFileSync(path.join(root, "c.txt"), "tiga\n")
+    run("add", "-A")
+    run("commit", "-m", "perbaikan ketiga")
+    const withTag = await releaseNotesPreview(root, { tag: "v0.2.0" })
+    assert.equal(withTag.tag, "v0.2.0")
+    assert.equal(withTag.previous_tag, "v0.1.0")
+    assert.equal(withTag.commit_count, 2, JSON.stringify(withTag))
+    assert.match(withTag.notes, /fitur kedua/)
+    assert.match(withTag.notes, /perbaikan ketiga/)
+    assert.ok(!withTag.notes.includes("awal sebelum tag"), withTag.notes)
+    const untagged = await releaseNotesPreview(root, {})
+    assert.equal(untagged.tag, "(belum ditag)")
+    assert.equal(untagged.previous_tag, "v0.1.0")
+    assert.equal(untagged.commit_count, 2)
+    assert.equal(untagged.notes, withTag.notes)
   })
 
   test("job_start/job_status: proses detached selesai dan lognya terbaca", async () => {

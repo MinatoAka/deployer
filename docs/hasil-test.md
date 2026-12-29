@@ -253,3 +253,19 @@ Hasil suite penuh v0.17.0: tests 65, suites 15, pass 65, fail 0
 
 Hasil suite penuh v0.18.0: tests 66, suites 15, pass 66, fail 0
 (duration_ms 181944.616649); typecheck bersih.
+
+## v0.19.0 — release_notes_preview: pratinjau notes sebelum publish
+
+- Tool baru `deployer_release_notes_preview` (read-only): kembalikan
+  persis badan notes yang akan diterbitkan jalur publish
+  (`defaultReleaseNotes`: daftar commit sejak tag sebelumnya, maks
+  50) beserta `tag`, `previous_tag`, dan `commit_count` — supaya
+  notes bisa diperiksa/diedit sebelum `github_release` berjalan,
+  bukan sesudahnya. Tanpa tag, HEAD dibandingkan dengan tag terbaru
+  yang ada. Daftar tool terdaftar kini 24.
+- Test baru (1): fixture git dua tag — notes sejak tag sebelumnya
+  persis (2 commit, commit sebelum tag tidak ikut), bentuk tanpa
+  tag identik; daftar tool terdaftar diperbarui 23 → 24.
+
+Hasil suite penuh v0.19.0: tests 67, suites 15, pass 67, fail 0
+(duration_ms 195127.578467); typecheck bersih.

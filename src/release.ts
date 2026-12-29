@@ -1475,6 +1475,34 @@ export async function defaultReleaseNotes(root: string, tag: string, signal?: Ab
   return lines.length ? `## Commits\n${lines.map((l) => `- ${l}`).join("\n")}` : ""
 }
 
+export interface ReleaseNotesPreview {
+  tag: string
+  previous_tag: string | null
+  commit_count: number
+  notes: string
+}
+
+/**
+ * Pratinjau release notes yang akan dipakai publish: persis badan yang
+ * dihasilkan `defaultReleaseNotes` (dipakai `createGithubRelease` bila
+ * notes kosong), ditambah tag referensi dan jumlah commit — supaya
+ * notes bisa diperiksa/diedit sebelum publish, bukan sesudahnya.
+ * Read-only; tanpa tag, HEAD dibandingkan dengan tag terbaru yang ada.
+ */
+export async function releaseNotesPreview(
+  root: string,
+  opts: { tag?: string; signal?: AbortSignal } = {},
+): Promise<ReleaseNotesPreview> {
+  const rawTag = (opts.tag ?? "").trim()
+  const tag = rawTag ? normalizeTag(rawTag) : ""
+  const tagsRun = await git(root, ["tag", "--sort=-v:refname"], opts.signal)
+  const tags = tagsRun.output.split("\n").map((s) => s.trim()).filter(Boolean)
+  const previous_tag = tags.find((t) => t !== tag) ?? null
+  const notes = await defaultReleaseNotes(root, tag, opts.signal)
+  const commit_count = notes ? notes.split("\n").filter((l) => l.startsWith("- ")).length : 0
+  return { tag: tag || "(belum ditag)", previous_tag, commit_count, notes }
+}
+
 export type GithubReleaseResult =
   | { ok: true; tag: string; draft: boolean; url: string; artifacts: string[] }
   | { ok: false; error: string }
