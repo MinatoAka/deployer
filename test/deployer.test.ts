@@ -7,7 +7,7 @@ import * as crypto from "node:crypto"
 import { DatabaseSync } from "node:sqlite"
 import { execFileSync } from "node:child_process"
 import plugin, { detectDeployIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
-import { bumpVersion, checkAssetDigest, checkRelease, ciStatus, ciWait, ciFailureDigest, releaseNotesPreview, ciDownloadArtifact, startBackgroundJob, jobStatus, syncLiveClones, createGithubRelease, detectVersionSources, orchestrateRelease, packageDir, syncDeps, zipBuffer } from "../src/release.ts"
+import { bumpVersion, checkAssetDigest, checkRelease, ciStatus, ciWait, ciFailureDigest, releaseNotesPreview, createTag, ciDownloadArtifact, startBackgroundJob, jobStatus, syncLiveClones, createGithubRelease, detectVersionSources, orchestrateRelease, packageDir, syncDeps, zipBuffer } from "../src/release.ts"
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "deployer-test-"))
@@ -182,7 +182,7 @@ describe("auto on/off (context hook)", () => {
 })
 
 describe("wiring + gate publish", () => {
-  test("dua puluh empat tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
+  test("dua puluh lima tool terdaftar dengan nama deployer_*; default plugin ON, allowPublish OFF", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).allowPublish, false)
     assert.equal(resolveOptions({ allowPublish: true }).allowPublish, true)
@@ -213,6 +213,7 @@ describe("wiring + gate publish", () => {
         "deployer_storage_status",
         "deployer_sync_clones",
         "deployer_sync_deps",
+        "deployer_tag",
         "deployer_version",
       ],
     )
@@ -1509,6 +1510,44 @@ describe("ci_status / ci_wait ad-hoc + git index.lock sadar", () => {
     assert.equal(untagged.previous_tag, "v0.1.0")
     assert.equal(untagged.commit_count, 2)
     assert.equal(untagged.notes, withTag.notes)
+  })
+
+  test("createTag: dryRun tanpa efek, tag sungguhan ter-push ke bare remote, duplikat & format ditolak", async () => {
+    const parent = tempRoot()
+    const bare = path.join(parent, "origin.git")
+    execFileSync("git", ["init", "--bare", "-b", "main", bare], { stdio: "pipe" })
+    const root = path.join(parent, "repo")
+    fs.mkdirSync(root)
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "pipe", encoding: "utf8" })
+    git("init", "-b", "main")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+    git("remote", "add", "origin", bare)
+    fs.writeFileSync(path.join(root, "a.txt"), "satu\n")
+    git("add", "-A")
+    git("commit", "-m", "awal")
+    git("push", "origin", "main")
+
+    const dry = await createTag(root, { tag: "v1.0.0", dryRun: true })
+    assert.equal(dry.ok, true, JSON.stringify(dry))
+    assert.equal(dry.dry_run, true)
+    assert.match(dry.commands?.join(" ") ?? "", /git tag -a v1\.0\.0/)
+    assert.equal(git("tag", "-l", "v1.0.0").trim(), "")
+
+    const bad = await createTag(root, { tag: "bukan-versi" })
+    assert.equal(bad.ok, false)
+    assert.match(bad.error ?? "", /tidak valid/)
+
+    const made = await createTag(root, { tag: "1.0.0", message: "rilis perdana" })
+    assert.equal(made.ok, true, JSON.stringify(made))
+    assert.equal(made.tag, "v1.0.0")
+    assert.equal(made.pushed, true)
+    const remote = execFileSync("git", ["-C", bare, "tag", "-l"], { encoding: "utf8" })
+    assert.match(remote, /v1\.0\.0/)
+
+    const dupe = await createTag(root, { tag: "v1.0.0" })
+    assert.equal(dupe.ok, false)
+    assert.match(dupe.error ?? "", /sudah ada/)
   })
 
   test("job_start/job_status: proses detached selesai dan lognya terbaca", async () => {

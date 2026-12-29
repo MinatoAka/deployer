@@ -1503,6 +1503,55 @@ export async function releaseNotesPreview(
   return { tag: tag || "(belum ditag)", previous_tag, commit_count, notes }
 }
 
+export interface CreateTagResult {
+  ok: boolean
+  tag: string
+  pushed?: boolean
+  dry_run?: boolean
+  commands?: string[]
+  error?: string
+}
+
+/**
+ * Buat annotated tag di HEAD dan push ke origin — padanan resmi jalur
+ * manual `git tag -a <tag> && git push origin <tag>` yang terbukti
+ * dipakai model sebagai jalan pintas melewati deployer. Tag yang
+ * sudah ada (lokal atau remote) ditolak tanpa opsi force; dryRun
+ * hanya melaporkan rencana perintahnya. Gate publish (allowPublish)
+ * ditegakkan di lapisan tool, sama seperti github_release.
+ */
+export async function createTag(
+  root: string,
+  opts: { tag: string; message?: string; dryRun?: boolean; signal?: AbortSignal },
+): Promise<CreateTagResult> {
+  const rawTag = (opts.tag ?? "").trim()
+  const tag = rawTag ? normalizeTag(rawTag) : ""
+  if (!/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(tag)) {
+    return { ok: false, tag, error: `tag tidak valid (harus seperti v1.2.3): ${opts.tag ?? ""}` }
+  }
+  const existing = await git(root, ["tag", "-l", tag], opts.signal)
+  if (existing.output.trim()) return { ok: false, tag, error: `tag sudah ada secara lokal: ${tag} — penagging ulang tidak didukung (tidak ada force)` }
+  const remote = await git(root, ["ls-remote", "origin", `refs/tags/${tag}`], opts.signal)
+  if (remote.code === 0 && remote.output.trim()) return { ok: false, tag, error: `tag sudah ada di origin: ${tag}` }
+  const message = (opts.message ?? "").trim() || tag
+  const commands = [`git tag -a ${tag} -m "${message}"`, `git push origin ${tag}`]
+  if (opts.dryRun) return { ok: true, tag, dry_run: true, commands }
+  const made = await git(root, ["tag", "-a", tag, "-m", message], opts.signal)
+  if (made.spawnError || made.code !== 0) {
+    return { ok: false, tag, error: made.spawnError ?? `git tag gagal (exit ${made.code}): ${made.output.trim().slice(-300)}` }
+  }
+  const pushed = await git(root, ["push", "origin", tag], opts.signal)
+  if (pushed.spawnError || pushed.code !== 0) {
+    return {
+      ok: false,
+      tag,
+      pushed: false,
+      error: `${pushed.spawnError ?? `push gagal (exit ${pushed.code})`} — tag ${tag} sudah dibuat lokal; push manual: git push origin ${tag}`,
+    }
+  }
+  return { ok: true, tag, pushed: true, commands }
+}
+
 export type GithubReleaseResult =
   | { ok: true; tag: string; draft: boolean; url: string; artifacts: string[] }
   | { ok: false; error: string }

@@ -269,3 +269,19 @@ Hasil suite penuh v0.18.0: tests 66, suites 15, pass 66, fail 0
 
 Hasil suite penuh v0.19.0: tests 67, suites 15, pass 67, fail 0
 (duration_ms 195127.578467); typecheck bersih.
+
+## v0.20.0 — deployer_tag: tagging resmi pengganti git tag manual
+
+- Tool baru `deployer_tag` (digate `allowPublish`, `dryRun` untuk
+  rencana): buat annotated tag di HEAD dan push ke origin. Format
+  `vX.Y.Z` divalidasi; tag yang sudah ada lokal/remote ditolak
+  tanpa opsi force; kegagalan push dilaporkan dengan perintah
+  manual pemulihan. Menutup jalan pintas "tag manual lalu release
+  via deployer" yang teramati di sesi lain: jalur resmi kini
+  semudah jalur pintasnya. Daftar tool terdaftar kini 25.
+- Test baru (1): `createTag` atas fixture git + bare remote —
+  dryRun tanpa efek, tag sungguhan ter-push, format inválido dan
+  duplikat ditolak. Daftar tool diperbarui 24 → 25.
+
+Hasil suite penuh v0.20.0: tests 68, suites 15, pass 68, fail 0
+(duration_ms 94363.219079); typecheck bersih.

@@ -11,6 +11,7 @@ import {
   ciWait,
   ciFailureDigest,
   releaseNotesPreview,
+  createTag,
   ciDownloadArtifact,
   startBackgroundJob,
   jobStatus,
@@ -443,6 +444,31 @@ function buildTools(state: State) {
     })
   }
 
+  const tagTool = async (input: any, ctx: any) => {
+    const dryRun = input?.dryRun === true
+    if (!options.allowPublish && !dryRun) {
+      return jsonResult({
+        ok: false,
+        tag: str(input?.tag),
+        error:
+          "publish nonaktif: tambahkan \"allowPublish\": true pada opsi plugin deployer di config untuk membuat tag (tag adalah aksi publish); dryRun tetap boleh",
+      })
+    }
+    const r = await createTag(root, {
+      tag: str(input?.tag),
+      message: str(input?.message) || undefined,
+      dryRun,
+      signal: ctx?.signal,
+    })
+    return jsonResult({
+      ok: r.ok,
+      tag: r.tag,
+      ...(r.pushed !== undefined ? { pushed: r.pushed } : {}),
+      ...(r.dry_run ? { dry_run: true, commands: r.commands ?? [] } : {}),
+      ...(r.error ? { error: r.error } : {}),
+    })
+  }
+
   const releaseTool = async (input: any, ctx: any) => {
     const dryRun = input?.dryRun === true
     if (!options.allowPublish && !dryRun) {
@@ -689,7 +715,7 @@ function buildTools(state: State) {
     return jsonResult({ ok: r.ok, results: r.results, ...(r.error ? { error: r.error } : {}) })
   }
 
-  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool, ciRace: ciRaceTool, ciStatus: ciStatusTool, ciWait: ciWaitTool, ciFailureDigest: ciFailureDigestTool, releaseNotesPreview: releaseNotesPreviewTool, ciDownloadArtifact: ciDownloadArtifactTool, jobStart: jobStartTool, jobStatus: jobStatusTool, syncClones: syncClonesTool, release: releaseTool, databaseStatus: databaseStatusTool, databaseBackup: databaseBackupTool, logPrune: logPruneTool, storageStatus: storageStatusTool, cachePrune: cachePruneTool, receipts: receiptsTool, doctor: doctorTool }
+  return { checkRelease: checkReleaseTool, version: versionTool, package: packageTool, githubRelease: githubReleaseTool, smoke: smokeTool, rollback: rollbackTool, syncDeps: syncDepsTool, ciRace: ciRaceTool, ciStatus: ciStatusTool, ciWait: ciWaitTool, ciFailureDigest: ciFailureDigestTool, releaseNotesPreview: releaseNotesPreviewTool, tag: tagTool, ciDownloadArtifact: ciDownloadArtifactTool, jobStart: jobStartTool, jobStatus: jobStatusTool, syncClones: syncClonesTool, release: releaseTool, databaseStatus: databaseStatusTool, databaseBackup: databaseBackupTool, logPrune: logPruneTool, storageStatus: storageStatusTool, cachePrune: cachePruneTool, receipts: receiptsTool, doctor: doctorTool }
 }
 
 const checkSchema = {
@@ -1340,6 +1366,36 @@ export default Plugin.define({
         },
         options: { namespace: "deployer", codemode: true },
         execute: tools.releaseNotesPreview,
+      })
+      editor.add({
+        name: "tag",
+        description:
+          "Create an annotated tag on HEAD and push it to origin — the sanctioned replacement for manual `git tag -a` + `git push origin <tag>` shell sequences. Refuses tags that already exist locally or on origin (no force), validates the vX.Y.Z format, and is gated by allowPublish like github_release (dryRun only plans the commands). Pair with github_release/release_notes_preview for the release itself.",
+        input: {
+          type: "object",
+          properties: {
+            tag: { type: "string", description: "Release tag, e.g. v1.2.3 (leading v optional)" },
+            message: { type: "string", description: "Annotated tag message (default: the tag itself)" },
+            dryRun: { type: "boolean", description: "Only report the planned git commands; create/push nothing (default false)" },
+          },
+          required: ["tag"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            tag: { type: "string" },
+            pushed: { type: "boolean" },
+            dry_run: { type: "boolean" },
+            commands: { type: "array", items: { type: "string" } },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "deployer", codemode: true },
+        execute: tools.tag,
       })
       editor.add({
         name: "ci_download_artifact",
