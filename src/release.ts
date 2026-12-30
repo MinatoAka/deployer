@@ -300,6 +300,14 @@ export function detectVersionSources(root: string): VersionSource[] {
     }
   }
 
+  // Proyek V: versi hidup di field `version` dalam blok Module { ... }
+  // pada v.mod (satu-satunya sumber versi proyek V).
+  try {
+    const vmod = fs.readFileSync(path.join(root, "v.mod"), "utf8")
+    const vm = vmod.match(/^\s*version\s*:\s*['"]([^'"]+)['"]/m)
+    if (vm) sources.push({ file: "v.mod", version: vm[1] })
+  } catch {}
+
   // Proyek Go: versi hidup di file kode (go.mod sendiri tidak memuat
   // versi proyek) — cari deklarasi Version di kandidat umum. Baris
   // komentar sengaja tidak cocok: regex berjangkar ke awal baris.
@@ -376,7 +384,7 @@ export function bumpVersion(
 ): BumpResult {
   const sources = detectVersionSources(root)
   if (!sources.length) {
-    return { ok: false, error: "tidak ada sumber versi yang ditemukan (package.json/package-lock.json/pyproject.toml/Cargo.toml/internal/version/*.go)" }
+    return { ok: false, error: "tidak ada sumber versi yang ditemukan (package.json/package-lock.json/pyproject.toml/Cargo.toml/v.mod/internal/version/*.go)" }
   }
   // Basis bump adalah versi TERBESAR antar-sumber, bukan sumber utama:
   // sumber yang divergen tidak boleh diam-diam di-downgrade oleh stamp.
@@ -477,6 +485,20 @@ export function bumpVersion(
     }
   }
   for (const rel of GO_VERSION_FILES) if (present.has(rel) && !patchGoVersion(rel)) failed.push(rel)
+  const patchVMod = (): boolean => {
+    try {
+      const abs = path.join(root, "v.mod")
+      const text = fs.readFileSync(abs, "utf8")
+      const re = /^(\s*version\s*:\s*['"])[^'"]*(['"])/m
+      if (!re.test(text)) return false
+      fs.writeFileSync(abs, text.replace(re, `$1${target}$2`), "utf8")
+      files.push("v.mod")
+      return true
+    } catch {
+      return false
+    }
+  }
+  if (present.has("v.mod") && !patchVMod()) failed.push("v.mod")
 
   if (!files.length) return { ok: false, error: "tidak ada file versi yang berhasil diperbarui" }
   // Verifikasi ulang: semua sumber harus persis target — tidak ada

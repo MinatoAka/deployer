@@ -285,3 +285,20 @@ Hasil suite penuh v0.19.0: tests 67, suites 15, pass 67, fail 0
 
 Hasil suite penuh v0.20.0: tests 68, suites 15, pass 68, fail 0
 (duration_ms 94363.219079); typecheck bersih.
+
+## v0.20.1 — deployer_version mengenal v.mod
+
+- `detectVersionSources` kini membaca field `version` dari blok
+  `Module { ... }` pada `v.mod` sebagai sumber versi proyek V
+  (sebelumnya tool version hanya mengenal
+  package.json/lock, pyproject, Cargo, dan file Version Go —
+  dilaporkan pemilik dari repo v-tui).
+- `bumpVersion` menulis versi baru kembali ke field yang sama di
+  `v.mod` lewat regex berjangkar baris, terverifikasi ulang oleh
+  pass deteksi sesudah tulis seperti sumber lainnya.
+- Test baru (1): fixture v.mod — deteksi `{file: v.mod}` dan bump
+  minor menulis 0.2.0 di tempat. Live smoke pada repo v-tui asli:
+  terdeteksi `{v.mod: 0.1.0}`.
+
+Hasil suite penuh v0.20.1: tests 69, suites 15, pass 69, fail 0
+(duration_ms 64435.910444); typecheck bersih.

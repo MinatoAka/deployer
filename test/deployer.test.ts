@@ -627,6 +627,19 @@ describe("version bump", () => {
     assert.ok(after.every((s) => s.version === "0.2.0"), JSON.stringify(after))
   })
 
+  test("v.mod: versi proyek V terdeteksi dan ter-bump di tempat", () => {
+    const root = tempRoot()
+    fs.writeFileSync(path.join(root, "v.mod"), "Module {\n\tname: 'vtui'\n\tversion: '0.1.0'\n\tdependencies: []\n}\n")
+    assert.deepEqual(detectVersionSources(root), [{ file: "v.mod", version: "0.1.0" }])
+    const r = bumpVersion(root, { bump: "minor" })
+    assert.equal(r.ok, true, JSON.stringify(r))
+    if (r.ok) {
+      assert.equal(r.version, "0.2.0")
+      assert.deepEqual(r.files, ["v.mod"])
+      assert.match(fs.readFileSync(path.join(root, "v.mod"), "utf8"), /version:\s*'0\.2\.0'/)
+    }
+  })
+
   test("workspace virtual Rust: versi member crates/* terdeteksi dan ter-bump", () => {
     const root = tempRoot()
     fs.writeFileSync(path.join(root, "Cargo.toml"), '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n')
