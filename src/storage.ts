@@ -9,6 +9,13 @@ import * as path from "node:path"
 // cache bernama eksplisit, hanya dengan confirm:true.
 
 const MAX_FILES_PER_MEASURE = 250_000
+// Anggaran TOTAL satu panggilan storageStatus: file dan milidetik.
+// Sebelumnya batas file berlaku per entri sehingga target "home"
+// (seluruh isi $HOME) bisa berjalan menit-menitan secara sinkron dan
+// membekukan server (bug 31 Des 2026: storage_status dua kali memicu
+// restart tanpa output; repro lokal timeout 30 dtk tanpa hasil).
+export const STORAGE_FILE_BUDGET = 250_000
+export const STORAGE_TIME_BUDGET_MS = 10_000
 const MAX_TOP_ENTRIES = 12
 // Subdirektori rootfs proot yang aman diukur sebagai konsumsi container
 // itu sendiri. Di luar daftar ini ada bind-mount Android (data, storage,
@@ -50,7 +57,27 @@ interface Measure {
   truncated: boolean
 }
 
-function measureProotDistro(abs: string): Measure {
+// Anggaran pengukuran bersama: count adalah jumlah file yang sudah
+// di-stat di semua target dalam panggilan ini; deadline epoch-ms.
+interface MeasureBudget {
+  maxFiles: number
+  count: number
+  deadline: number
+  exhausted: boolean
+}
+
+function freshBudget(maxFiles: number = MAX_FILES_PER_MEASURE, deadline: number = Number.POSITIVE_INFINITY): MeasureBudget {
+  return { maxFiles, count: 0, deadline, exhausted: false }
+}
+
+function budgetExceeded(b: MeasureBudget): boolean {
+  if (!b.exhausted && (b.count > b.maxFiles || Date.now() > b.deadline)) {
+    b.exhausted = true
+  }
+  return b.exhausted
+}
+
+function measureProotDistro(abs: string, budget: MeasureBudget): Measure {
   let bytes = 0
   let files = 0
   let truncated = false
@@ -65,7 +92,11 @@ function measureProotDistro(abs: string): Measure {
     if (!container.isDirectory() || container.isSymbolicLink()) continue
     const rootfs = path.join(containers, container.name, "rootfs")
     for (const sub of PROOT_ROOTFS_MEASURED) {
-      const m = measureDir(path.join(rootfs, sub))
+      if (budgetExceeded(budget)) {
+        truncated = true
+        break
+      }
+      const m = measureDir(path.join(rootfs, sub), budget)
       bytes += m.bytes
       files += m.files
       truncated = truncated || m.truncated
@@ -74,19 +105,23 @@ function measureProotDistro(abs: string): Measure {
   return { bytes, files, truncated }
 }
 
-function measureDir(abs: string, maxFiles = MAX_FILES_PER_MEASURE): Measure {
+function measureDir(abs: string, budget: MeasureBudget = freshBudget()): Measure {
   let bytes = 0
   let files = 0
   let truncated = false
   const prootSuffix = path.join("var", "lib", "proot-distro")
   const stack: string[] = [abs]
   while (stack.length > 0) {
+    if (budgetExceeded(budget)) {
+      truncated = true
+      break
+    }
     const dir = stack.pop() as string
     // Cegat proot-distro di tengah traversal: rootfs-nya memuat bind ke
     // /data Android utuh, jadi pengukuran naif akan menghitung seluruh
     // userdata Android sebagai konsumsi container.
     if (dir === abs && (dir.endsWith(prootSuffix) || path.basename(dir) === "proot-distro")) {
-      return measureProotDistro(dir)
+      return measureProotDistro(dir, budget)
     }
     let entries: fs.Dirent[]
     try {
@@ -99,7 +134,7 @@ function measureDir(abs: string, maxFiles = MAX_FILES_PER_MEASURE): Measure {
       const child = path.join(dir, ent.name)
       if (ent.isDirectory()) {
         if (child.endsWith(prootSuffix)) {
-          const m = measureProotDistro(child)
+          const m = measureProotDistro(child, budget)
           bytes += m.bytes
           files += m.files
           truncated = truncated || m.truncated
@@ -108,7 +143,8 @@ function measureDir(abs: string, maxFiles = MAX_FILES_PER_MEASURE): Measure {
         stack.push(child)
       } else if (ent.isFile()) {
         files++
-        if (files > maxFiles) {
+        budget.count++
+        if (budgetExceeded(budget)) {
           truncated = true
           stack.length = 0
           break
@@ -122,7 +158,7 @@ function measureDir(abs: string, maxFiles = MAX_FILES_PER_MEASURE): Measure {
   return { bytes, files, truncated }
 }
 
-function measureEntry(abs: string): Measure {
+function measureEntry(abs: string, budget: MeasureBudget = freshBudget()): Measure {
   try {
     const st = fs.lstatSync(abs)
     if (st.isSymbolicLink()) return { bytes: 0, files: 0, truncated: false }
@@ -132,7 +168,7 @@ function measureEntry(abs: string): Measure {
     return { bytes: 0, files: 0, truncated: false }
   }
   // Rootfs proot-distro dicegat di dalam measureDir (lihat di sana).
-  return measureDir(abs)
+  return measureDir(abs, budget)
 }
 
 export interface StorageTargetReport {
@@ -144,7 +180,7 @@ export interface StorageTargetReport {
   entries: Array<{ name: string; bytes: number; files: number }>
 }
 
-function topEntries(abs: string, exclude: Set<string> = new Set()): { entries: StorageTargetReport["entries"]; bytes: number; files: number; truncated: boolean } {
+function topEntries(abs: string, exclude: Set<string> = new Set(), budget: MeasureBudget = freshBudget()): { entries: StorageTargetReport["entries"]; bytes: number; files: number; truncated: boolean } {
   let names: string[] = []
   try {
     names = fs.readdirSync(abs)
@@ -156,7 +192,12 @@ function topEntries(abs: string, exclude: Set<string> = new Set()): { entries: S
   const measured: Array<{ name: string; bytes: number; files: number; truncated: boolean }> = []
   for (const name of names) {
     if (exclude.has(name)) continue
-    const m = measureEntry(path.join(abs, name))
+    if (budgetExceeded(budget)) {
+      // Anggaran total habis: entri tersisa tidak diukur, ditandai jujur.
+      truncated = true
+      break
+    }
+    const m = measureEntry(path.join(abs, name), budget)
     files += m.files
     truncated = truncated || m.truncated
     if (m.bytes > 0 || m.files > 0) measured.push({ name, ...m })
@@ -170,32 +211,47 @@ function topEntries(abs: string, exclude: Set<string> = new Set()): { entries: S
   }
 }
 
-export function storageStatus(overrides: Partial<StorageRoots> = {}) {
+export function storageStatus(
+  overrides: Partial<StorageRoots> = {},
+  budgetOpts?: { maxFiles?: number; timeMs?: number },
+) {
   const roots = resolveStorageRoots(overrides)
+  // Satu anggaran total untuk semua target (file + waktu): tanpa ini
+  // target "home" menelusur seluruh $HOME secara sinkron sampai
+  // selesai — di mesin pemilik itu >30 dtk dan tampak seperti server
+  // hang/restart (bug 31 Des 2026, repro timeout 30 dtk exit 124).
+  const budget = freshBudget(
+    budgetOpts?.maxFiles ?? STORAGE_FILE_BUDGET,
+    Date.now() + (budgetOpts?.timeMs ?? STORAGE_TIME_BUDGET_MS),
+  )
   const targets: StorageTargetReport[] = []
   const push = (label: string, abs: string, exclude?: Set<string>) => {
     if (!abs || !fs.existsSync(abs)) return
-    const t = topEntries(abs, exclude)
+    const t = topEntries(abs, exclude, budget)
     targets.push({ label, path: abs, bytes: t.bytes, files: t.files, truncated: t.truncated, entries: t.entries })
   }
   push("cache", roots.cacheHome)
   push("npm", path.join(roots.home, ".npm"))
   push("opencode-data", roots.dataHome)
-  // Home selain tiga target di atas agar total tidak double-count.
-  push("home", roots.home, new Set([".cache", ".npm", ".local"]))
   if (roots.prefix) {
-    // Prefix Termux: var/lib/proot-distro diperlakukan khusus oleh
-    // measureEntry (hanya subdirektori container yang diukur).
-    const t = topEntries(roots.prefix)
+    // Prefix Termux diukur SEBELUM sisa home: var/lib/proot-distro
+    // diperlakukan khusus oleh measureEntry (hanya subdirektori
+    // container yang diukur), dan sisa home yang besar tidak boleh
+    // menghabiskan seluruh anggaran lebih dulu.
+    const t = topEntries(roots.prefix, undefined, budget)
     targets.push({ label: "termux-prefix", path: roots.prefix, bytes: t.bytes, files: t.files, truncated: t.truncated, entries: t.entries })
   }
+  // Home selain target di atas agar total tidak double-count; terakhir
+  // karena biasanya yang terbesar dan paling mungkin kena anggaran.
+  push("home", roots.home, new Set([".cache", ".npm", ".local"]))
   targets.sort((a, b) => b.bytes - a.bytes)
   return {
     ok: true,
     home: roots.home,
     targets,
     total_bytes: targets.reduce((s, t) => s + t.bytes, 0),
-    note: "symlink dan bind-mount (termasuk /data di dalam rootfs proot) tidak diikuti; angka truncated=true berarti batas file pengukuran tercapai",
+    truncated: budget.exhausted,
+    note: "symlink dan bind-mount (termasuk /data di dalam rootfs proot) tidak diikuti; truncated=true berarti anggaran pengukuran (file/waktu) tercapai dan angka bersifat parsial",
   }
 }
 

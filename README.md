@@ -44,7 +44,7 @@ sisi produksi artefak adalah plugin **builder**
 | `deployer_database_status` | Inspeksi SQLite proyek tanpa mengubah apa pun: quick_check, journal mode, jumlah baris per tabel, migrasi applied vs pending (dari tabel tracking), statement destruktif di migrasi pending. |
 | `deployer_database_backup` | Backup konsisten satu file database via `VACUUM INTO` (aman untuk WAL hidup), diverifikasi `quick_check`, menolak menimpa. |
 | `deployer_log_prune` | Pangkas `opencode.log` core yang menumpuk tanpa rotasi bila melewati `maxBytes` (default 10 MB), menyisakan `keepBytes` ekor terbaru (default 2 MB) — in-place, inode sama, server hidup tidak perlu restart; `dryRun` untuk laporan saja. Dengan opsi `logPruneMaxBytes` > 0, prune ini berjalan otomatis sekali saat plugin dimuat. |
-| `deployer_storage_status` | Doctor storage read-only: rincian byte `~/.cache`, `~/.npm`, data opencode, sisa home, dan prefix Termux dengan entri terbesarnya — tidak mengikuti symlink/bind-mount (rootfs proot hanya subdir containernya sendiri yang diukur). |
+| `deployer_storage_status` | Doctor storage read-only: rincian byte `~/.cache`, `~/.npm`, data opencode, sisa home, dan prefix Termux dengan entri terbesarnya — tidak mengikuti symlink/bind-mount (rootfs proot hanya subdir containernya sendiri yang diukur). Pemindaian dibatasi anggaran total (250 ribu file / 10 dtk per panggilan); bila tercapai hasilnya `truncated=true` dan bersifat parsial, bukan hang. |
 | `deployer_cache_prune` | Bersihkan direktori cache allowlist (default go-build, npm, pip; opsional opencode-cache, gem, proot-tmp) dan laporkan byte yang dibebaskan. Tanpa `confirm: true` hanya laporan; target symlink / di luar area aman ditolak. |
 | `deployer_receipts` | Jejak keputusan aksi yang benar-benar dieksekusi (cache prune terkonfirmasi, log prune nyata, database backup): timestamp + detail per aksi, maks. 100 entri terakhir. Dry-run tidak pernah tercatat. |
 
@@ -69,7 +69,7 @@ deployer/
 │   ├── log-prune.ts           Prune opencode.log in-place (ambang + ekor terbaru)
 │   ├── storage.ts             Doctor storage (tanpa ikut symlink/bind) + prune cache allowlist
 │   └── http.ts                Fetch dengan timeout bersama
-├── test/deployer.test.ts      74 test (pure logic + wiring + hook auto on/off + git/release fixture + fleet sync + ci race + rebuild package + orkestrasi rilis paralel + ciStatus/ciWait short-SHA/git-lock + database status/backup + log prune + storage/cache + receipts + doctor + asset digest + directory target multi-repo)
+├── test/deployer.test.ts      75 test (pure logic + wiring + hook auto on/off + git/release fixture + fleet sync + ci race + rebuild package + orkestrasi rilis paralel + ciStatus/ciWait short-SHA/git-lock + database status/backup + log prune + storage/cache + storage budget + receipts + doctor + asset digest + directory target multi-repo)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

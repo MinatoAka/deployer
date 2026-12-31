@@ -498,6 +498,38 @@ describe("storage doctor + cache prune", () => {
     assert.equal(cache.entries[0].name, "go-build")
   })
 
+  test("status: anggaran total membatasi pemindaian (truncated, bukan hang)", async () => {
+    const home = tempRoot()
+    // 120 file kecil di .cache + 120 di direktori home lain: tanpa
+    // anggaran total, panggilan lama menelusur semuanya per target.
+    for (let i = 0; i < 120; i++) {
+      const c = path.join(home, ".cache", "big", `f${i}.bin`)
+      fs.mkdirSync(path.dirname(c), { recursive: true })
+      fs.writeFileSync(c, "x")
+      const h = path.join(home, "proj", `g${i}.bin`)
+      fs.mkdirSync(path.dirname(h), { recursive: true })
+      fs.writeFileSync(h, "x")
+    }
+    const { storageStatus } = await import("../src/storage.ts")
+    const roots = {
+      home,
+      cacheHome: path.join(home, ".cache"),
+      dataHome: path.join(home, ".local", "share", "opencode"),
+      prefix: "",
+    }
+    const t0 = Date.now()
+    const s = storageStatus(roots, { maxFiles: 25, timeMs: 60_000 })
+    const elapsed = Date.now() - t0
+    assert.equal(s.ok, true)
+    assert.equal(s.truncated, true, JSON.stringify(s.targets))
+    assert.ok(s.targets.some((t: any) => t.truncated), JSON.stringify(s.targets))
+    // File terlaporkan tidak melampaui anggaran secara material
+    // (file pemicu + sisa entri aktif dihitung, bukan seluruh pohon).
+    const reportedFiles = s.targets.reduce((sum: number, t: any) => sum + t.files, 0)
+    assert.ok(reportedFiles <= 60, `reportedFiles=${reportedFiles}`)
+    assert.ok(elapsed < 10_000, `elapsed=${elapsed}ms`)
+  })
+
   test("status: prefix proot hanya mengukur subdir container sendiri, bukan bind /data", async () => {
     const prefix = tempRoot()
     const write = (rel: string, size: number) => {

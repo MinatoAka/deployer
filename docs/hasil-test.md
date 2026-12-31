@@ -17,11 +17,11 @@ npm run typecheck # tsc --noEmit
 Hasil:
 
 ```text
-ℹ tests 74
+ℹ tests 75
 ℹ suites 15
-ℹ pass 74
+ℹ pass 75
 ℹ fail 0
-ℹ duration_ms 52308.501595
+ℹ duration_ms 97680.002515
 ```
 
 (Angka commit pertama adalah 42 test/6 suite; jejak per versi di
@@ -344,3 +344,25 @@ Hasil suite penuh v0.20.2: tests 72, suites 15, pass 72, fail 0
 
 Hasil suite penuh v0.20.3: tests 74, suites 15, pass 74, fail 0
 (duration_ms 52308.501595); typecheck bersih.
+
+## v0.20.4 — storage_status: anggaran pemindaian total (anti-hang)
+
+- Bug (memory global `deployer-storage-status-restart-server`,
+  31 Des 2026): `deployer_storage_status` dua kali membuat server
+  tampak hang/restart tanpa output. Reproduksi sebelum fix:
+  `storageStatus` atas home asli `/root` tidak selesai dalam
+  timeout 30 dtk (exit 124).
+- Akar: batas 250.000 file berlaku per entri, dan target sisa-home
+  menelusur seluruh `$HOME` secara sinkron — di FS Termux (±1.300
+  stat/dtk) itu menit-menitan.
+- Fix: satu anggaran bersama per panggilan (`STORAGE_FILE_BUDGET`
+  250.000 file + `STORAGE_TIME_BUDGET_MS` 10.000 ms, bisa dioverride
+  lewat parameter `budgetOpts` opsional); target yang kena anggaran
+  ditandai `truncated=true` (termasuk field top-level baru) dan
+  angkanya parsial secara eksplisit. Target `termux-prefix` kini
+  diukur sebelum sisa-home agar tidak kehabisan anggaran lebih dulu.
+- Sesudah fix, repro yang sama selesai 10.005 ms dengan
+  `truncated=true`. Test baru (1): fixture 240 file dengan anggaran
+  25 file membuktikan pemindaian berhenti secara terukur.
+- Hasil suite penuh v0.20.4: tests 75, suites 15, pass 75, fail 0
+  (duration_ms 97680.002515); typecheck bersih.
