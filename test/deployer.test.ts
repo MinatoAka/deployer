@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import { fileURLToPath } from "node:url"
 import * as crypto from "node:crypto"
 import { DatabaseSync } from "node:sqlite"
 import { execFileSync } from "node:child_process"
@@ -20,6 +21,13 @@ describe("integrasi context-text", () => {
     const canonical = "7caa6d6b705b7b9541281f0e5465d6ac80c9c173d4096f0d3171957d97c62fbd"
     const src = fs.readFileSync(new URL("../src/context-text.ts", import.meta.url), "utf8")
     assert.equal(crypto.createHash("sha256").update(src).digest("hex"), canonical)
+  })
+
+  test("docs/tools.md tidak drift dari skema terdaftar (docs:check)", () => {
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+    const script = path.join(repoRoot, "scripts/generate-docs.mjs")
+    const out = execFileSync(process.execPath, [script, "--check"], { cwd: repoRoot, encoding: "utf8", timeout: 120000 })
+    assert.match(out, /mutakhir/)
   })
 })
 

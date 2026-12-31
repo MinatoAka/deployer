@@ -1,6 +1,6 @@
 {
   "name": "opencode-deployer",
-  "version": "0.20.4",
+  "version": "0.20.5",
   "description": "Deployer tools untuk OpenCode: cek kesiapan rilis, bump versi, paket artefak + SHA256, GitHub release (draft, digate allowPublish), smoke test, rencana rollback.",
   "type": "module",
   "license": "MIT",
@@ -15,7 +15,9 @@
   ],
   "scripts": {
     "test": "node --test test/deployer.test.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "docs:gen": "node scripts/generate-docs.mjs",
+    "docs:check": "node scripts/generate-docs.mjs --check"
   },
   "dependencies": {
     "@opencode/plugin": "2.6.4"
