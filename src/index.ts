@@ -59,6 +59,42 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Deploy
   }
 }
 
+/**
+ * Root target opsional per panggilan tool. Tanpa `directory`, root
+ * sesi dipakai persis seperti sebelumnya. Dengan `directory`
+ * (absolut, atau relatif terhadap root sesi), folder itu wajib ada
+ * dan berada di dalam repo git (file/dir `.git` di folder itu atau
+ * induknya); root efektifnya adalah top-level repo tersebut.
+ * Sengaja TIDAK fallback diam-diam ke root sesi bila directory
+ * tidak valid — fallback diam itulah bug yang diperbaiki di sini
+ * (sesi workspace multi-repo: deployer_tag melapor "tag sudah
+ * ada" dari repo yang salah, github_release gagal
+ * "not a git repository").
+ */
+export function resolveToolRoot(
+  sessionRoot: string,
+  directory?: string,
+): { ok: true; root: string } | { ok: false; error: string } {
+  const raw = (directory ?? "").trim()
+  if (!raw) return { ok: true, root: sessionRoot }
+  const abs = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(sessionRoot, raw)
+  let stat: fs.Stats
+  try {
+    stat = fs.statSync(abs)
+  } catch {
+    return { ok: false, error: `directory tidak ditemukan: ${raw}` }
+  }
+  if (!stat.isDirectory()) return { ok: false, error: `directory bukan folder: ${raw}` }
+  let cur = abs
+  for (;;) {
+    if (fs.existsSync(path.join(cur, ".git"))) return { ok: true, root: cur }
+    const parent = path.dirname(cur)
+    if (parent === cur) break
+    cur = parent
+  }
+  return { ok: false, error: `directory bukan di dalam repo git: ${raw} (tidak ada .git di folder itu atau induknya)` }
+}
+
 const DEPLOY_INTENT =
   /\b(deploy|release|rilis(?:nya)?|publish|terbitkan|pre[-\s]?release|bump\s+versi|new\s+version|versi\s+baru|github\s+release|push\s+tag|race|ci|database|sqlite|migrasi|backup\s+(db|database))\b|\b(ship|roll\s+out)\b[^.?\n]{0,40}\b(release|version|it|new\s+version)\b|opencode\.log|\b(prune|pangkas|bersihkan|rapikan|cleanup|tidy|clean\s+up)\b.{0,30}\blog(?:nya|s)?\b|\blogs?\b.{0,30}\b(prune|pangkas|bersihkan|rapikan|tidy)\b|\b(storage|penyimpanan)\b.{0,20}\b(penuh|habis|gede|besar|doctor|audit|bersih|prune|full)\b|\b(bersihkan|prune|sapukan|cleanup)\b.{0,20}\bcache\b|\bcache\b.{0,20}\b(bersih|prune|clean|penuh)\b|\bdoctor\b|\bcek\s+kesiapan\b|\bkesehatan\s+(repo|proyek|deploy)\b|\b(ready|check)\b[^.?\n]{0,30}\bto\s+(ship|release|deploy)\b/i
 
@@ -90,6 +126,9 @@ function str(v: unknown): string {
 
 function buildTools(state: State) {
   const { root, options } = state
+
+  const toolRoot = (input: any): { ok: true; root: string } | { ok: false; error: string } =>
+    resolveToolRoot(root, typeof input?.directory === "string" ? input.directory : undefined)
 
   // Receipts: jejak keputusan aksi destruktif/berisiko yang benar-benar
   // dieksekusi (bukan dry-run), disimpan di storage plugin maks. 100
@@ -229,6 +268,10 @@ function buildTools(state: State) {
       : []
     const title = str(input?.title)
     const notes = str(input?.notes)
+    const target = toolRoot(input)
+    if (!target.ok) {
+      return jsonResult({ ok: false, released: false, draft, tag: str(input?.tag), url: "", artifacts, error: target.error })
+    }
 
     // Artefak default HANYA zip rilis ini (cocok dengan tag) — folder
     // release/ menumpuk zip versi lama, dan mengunggah semuanya pernah
@@ -237,7 +280,7 @@ function buildTools(state: State) {
       if (!tagWithV) return []
       const version = tagWithV.replace(/^v/, "")
       try {
-        const releaseDir = `${root}/release`
+        const releaseDir = `${target.root}/release`
         if (!fs.existsSync(releaseDir)) return []
         return fs
           .readdirSync(releaseDir)
@@ -275,7 +318,7 @@ function buildTools(state: State) {
 
     const effectiveArtifacts = artifacts.length ? artifacts : defaultArtifactsFor(normalizeTag(tagRaw))
 
-    const r = await createGithubRelease(root, {
+    const r = await createGithubRelease(target.root, {
       tag: tagRaw,
       title: title || undefined,
       notes: notes || undefined,
@@ -334,11 +377,15 @@ function buildTools(state: State) {
   }
 
   const ciRaceTool = async (input: any, ctx: any) => {
+    const target = toolRoot(input)
+    if (!target.ok) {
+      return jsonResult({ ok: false, workflow: "", ref: "", run_id: 0, url: "", status: "", conclusion: "", warnings: [], errors: [target.error], error: target.error })
+    }
     const timeoutMs =
       typeof input?.timeoutMs === "number" && Number.isFinite(input.timeoutMs)
         ? Math.min(1800000, Math.max(10000, Math.round(input.timeoutMs)))
         : undefined
-    const r = await dispatchRaceCI(root, {
+    const r = await dispatchRaceCI(target.root, {
       workflow: str(input?.workflow) || undefined,
       branch: str(input?.branch) || undefined,
       wait: input?.wait !== false,
@@ -360,7 +407,9 @@ function buildTools(state: State) {
   }
 
   const ciStatusTool = async (input: any, ctx: any) => {
-    const r = await ciStatus(root, {
+    const target = toolRoot(input)
+    if (!target.ok) return jsonResult({ ok: false, found: false, sha: "", branch: "", error: target.error })
+    const r = await ciStatus(target.root, {
       sha: str(input?.sha) || undefined,
       branch: str(input?.branch) || undefined,
       signal: ctx?.signal,
@@ -384,11 +433,13 @@ function buildTools(state: State) {
   }
 
   const ciWaitTool = async (input: any, ctx: any) => {
+    const target = toolRoot(input)
+    if (!target.ok) return jsonResult({ ok: false, state: "error", error: target.error })
     const timeoutMs =
       typeof input?.timeoutMs === "number" && Number.isFinite(input.timeoutMs)
         ? Math.min(1800000, Math.max(1000, Math.round(input.timeoutMs)))
         : undefined
-    const r = await ciWait(root, {
+    const r = await ciWait(target.root, {
       sha: str(input?.sha) || undefined,
       branch: str(input?.branch) || undefined,
       timeoutMs,
@@ -415,7 +466,9 @@ function buildTools(state: State) {
   }
 
   const ciFailureDigestTool = async (input: any, ctx: any) => {
-    const r = await ciFailureDigest(root, {
+    const target = toolRoot(input)
+    if (!target.ok) return jsonResult({ ok: false, failures: [], error: target.error })
+    const r = await ciFailureDigest(target.root, {
       runId: str(input?.runId) || undefined,
       sha: str(input?.sha) || undefined,
       branch: str(input?.branch) || undefined,
@@ -431,7 +484,9 @@ function buildTools(state: State) {
   }
 
   const releaseNotesPreviewTool = async (input: any, ctx: any) => {
-    const r = await releaseNotesPreview(root, {
+    const target = toolRoot(input)
+    if (!target.ok) return jsonResult({ ok: false, tag: "", error: target.error })
+    const r = await releaseNotesPreview(target.root, {
       tag: str(input?.tag) || undefined,
       signal: ctx?.signal,
     })
@@ -454,7 +509,9 @@ function buildTools(state: State) {
           "publish nonaktif: tambahkan \"allowPublish\": true pada opsi plugin deployer di config untuk membuat tag (tag adalah aksi publish); dryRun tetap boleh",
       })
     }
-    const r = await createTag(root, {
+    const target = toolRoot(input)
+    if (!target.ok) return jsonResult({ ok: false, tag: str(input?.tag), error: target.error })
+    const r = await createTag(target.root, {
       tag: str(input?.tag),
       message: str(input?.message) || undefined,
       dryRun,
@@ -1095,6 +1152,7 @@ export default Plugin.define({
             draft: { type: "boolean", description: "Create as draft (default true)" },
             dryRun: { type: "boolean", description: "Return the plan only, execute nothing" },
             artifacts: { type: "array", items: { type: "string" }, description: "Artifact paths inside the project (default: release/*.zip)" },
+            directory: { type: "string", description: "Target repo directory — absolute, or relative to the session root (default: session repo). Set it when the session root is a multi-repo workspace." },
           },
           required: ["tag"],
           additionalProperties: false,
@@ -1210,6 +1268,7 @@ export default Plugin.define({
             branch: { type: "string", description: "Ref to run on (default: current branch)" },
             wait: { type: "boolean", description: "Wait for completion (default true)" },
             timeoutMs: { type: "integer", minimum: 10000, maximum: 1800000 },
+            directory: { type: "string", description: "Target repo directory — absolute, or relative to the session root (default: session repo). Set it when the session root is a multi-repo workspace." },
           },
           additionalProperties: false,
         },
@@ -1242,6 +1301,7 @@ export default Plugin.define({
           properties: {
             sha: { type: "string", description: "Commit SHA (default: HEAD)" },
             branch: { type: "string", description: "Branch or tag name as headBranch (default: current branch)" },
+            directory: { type: "string", description: "Target repo directory — absolute, or relative to the session root (default: session repo). Set it when the session root is a multi-repo workspace." },
           },
           additionalProperties: false,
         },
@@ -1274,6 +1334,7 @@ export default Plugin.define({
           properties: {
             sha: { type: "string", description: "Commit SHA (default: HEAD)" },
             branch: { type: "string", description: "Branch or tag name as headBranch (default: current branch)" },
+            directory: { type: "string", description: "Target repo directory — absolute, or relative to the session root (default: session repo). Set it when the session root is a multi-repo workspace." },
             timeoutMs: { type: "integer", minimum: 1000, maximum: 1800000 },
           },
           additionalProperties: false,
@@ -1308,6 +1369,7 @@ export default Plugin.define({
           properties: {
             sha: { type: "string", description: "Commit SHA (default: HEAD)" },
             branch: { type: "string", description: "Branch or tag name as headBranch (default: current branch)" },
+            directory: { type: "string", description: "Target repo directory — absolute, or relative to the session root (default: session repo). Set it when the session root is a multi-repo workspace." },
             runId: { type: "string", description: "Explicit run id — skips the sha/branch lookup" },
           },
           additionalProperties: false,
@@ -1348,6 +1410,7 @@ export default Plugin.define({
           type: "object",
           properties: {
             tag: { type: "string", description: "Intended/existing release tag (default: untagged HEAD vs latest tag)" },
+            directory: { type: "string", description: "Target repo directory — absolute, or relative to the session root (default: session repo). Set it when the session root is a multi-repo workspace." },
           },
           additionalProperties: false,
         },
@@ -1377,6 +1440,7 @@ export default Plugin.define({
             tag: { type: "string", description: "Release tag, e.g. v1.2.3 (leading v optional)" },
             message: { type: "string", description: "Annotated tag message (default: the tag itself)" },
             dryRun: { type: "boolean", description: "Only report the planned git commands; create/push nothing (default false)" },
+            directory: { type: "string", description: "Target repo directory — absolute, or relative to the session root (default: session repo). Set it when the session root is a multi-repo workspace." },
           },
           required: ["tag"],
           additionalProperties: false,

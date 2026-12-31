@@ -36,7 +36,7 @@ sisi produksi artefak adalah plugin **builder**
 | `deployer_ci_download_artifact` | Unduh satu artifact run CI (wajib berisi `.apk`) ke `build/` (default) — melengkapi alur CI-build → audit lokal `builder_apk_studio {build:false}` tanpa build APK lokal; file yang sudah ada hanya ditimpa dengan `overwrite:true`. |
 | `deployer_ci_failure_digest` | Ringkas kegagalan run CI menjadi digest terstruktur per job gagal `{run, job, failed_step, first_error}` (baris error pertama, dibatasi 500 char) — pengganti menempel log mentah `gh run view --log-failed` ke konteks. |
 | `deployer_release_notes_preview` | Pratinjau persis badan release notes yang akan diterbitkan deployer (daftar commit sejak tag sebelumnya, sama dengan `defaultReleaseNotes` jalur publish) beserta tag referensi dan jumlah commit — periksa/edit dulu sebelum publish, bukan sesudahnya. Read-only. |
-| `deployer_tag` | Buat annotated tag di HEAD dan push ke origin — padanan resmi `git tag -a` + push manual (tag yang sudah ada lokal/remote ditolak tanpa force; format `vX.Y.Z` divalidasi; digate `allowPublish`, `dryRun` untuk rencana perintah). |
+| `deployer_tag` | Buat annotated tag di HEAD dan push ke origin — padanan resmi `git tag -a` + push manual (tag yang sudah ada lokal/remote ditolak tanpa force; format `vX.Y.Z` divalidasi; digate `allowPublish`, `dryRun` untuk rencana perintah). Menerima `directory` repo target opsional (absolut/relatif thd root sesi) untuk sesi workspace multi-repo — berlaku juga di `github_release`, `ci_status`/`ci_wait`/`ci_failure_digest`/`ci_race`, dan `release_notes_preview`. |
 | `deployer_job_start` / `deployer_job_status` | Jalankan perintah argv terlepas (detached, tanpa shell) dengan output ke `.deployer-jobs/<job_id>.log`, lalu laporkan status + ekor lognya — pola suite/build panjang yang tahan restart; tidak ada yang dieksekusi otomatis dari hasil job. |
 | `deployer_sync_clones` | Majukan clone live plugin ke HEAD repo pasangannya (`git pull --ff-only`, hanya clone bersih) dan verifikasi hash-nya sama per pasangan; clone kotor/bukan repo dilewati dengan error jelas, tidak pernah force-reset. |
 | `deployer_release` | Rilis penuh one-shot dengan gate berurutan: check → push+tag → package lokal paralel dengan CI main → join → publish → verifikasi aset (nama + SHA256 `digest` GitHub vs artefak lokal + ukuran) → CI tag. Digate `allowPublish`, `dryRun` untuk rencana. |
@@ -69,7 +69,7 @@ deployer/
 │   ├── log-prune.ts           Prune opencode.log in-place (ambang + ekor terbaru)
 │   ├── storage.ts             Doctor storage (tanpa ikut symlink/bind) + prune cache allowlist
 │   └── http.ts                Fetch dengan timeout bersama
-├── test/deployer.test.ts      65 test (pure logic + wiring + hook auto on/off + git/release fixture + fleet sync + ci race + rebuild package + orkestrasi rilis paralel + ciStatus/ciWait short-SHA/git-lock + database status/backup + log prune + storage/cache + receipts + doctor + asset digest)
+├── test/deployer.test.ts      72 test (pure logic + wiring + hook auto on/off + git/release fixture + fleet sync + ci race + rebuild package + orkestrasi rilis paralel + ciStatus/ciWait short-SHA/git-lock + database status/backup + log prune + storage/cache + receipts + doctor + asset digest + directory target multi-repo)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

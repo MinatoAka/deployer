@@ -6,7 +6,7 @@ import * as path from "node:path"
 import * as crypto from "node:crypto"
 import { DatabaseSync } from "node:sqlite"
 import { execFileSync } from "node:child_process"
-import plugin, { detectDeployIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
+import plugin, { detectDeployIntent, extractLatestUserText, resolveOptions, resolveToolRoot } from "../src/index.ts"
 import { bumpVersion, checkAssetDigest, checkRelease, ciStatus, ciWait, ciFailureDigest, releaseNotesPreview, createTag, ciDownloadArtifact, startBackgroundJob, jobStatus, syncLiveClones, createGithubRelease, detectVersionSources, orchestrateRelease, packageDir, syncDeps, zipBuffer } from "../src/release.ts"
 
 function tempRoot(): string {
@@ -234,6 +234,52 @@ describe("wiring + gate publish", () => {
     assert.equal(out.tag, "v0.3.0")
     assert.equal(out.draft, true)
     assert.ok(out.plan.some((p: string) => p.includes("gh release create v0.3.0")))
+  })
+
+  test("resolveToolRoot: default root sesi; subdir repo -> top-level; tidak valid -> error tanpa fallback diam", () => {
+    const session = tempRoot()
+    assert.deepEqual(resolveToolRoot(session), { ok: true, root: session })
+    const repo = path.join(session, "repo")
+    fs.mkdirSync(path.join(repo, "sub"), { recursive: true })
+    execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "pipe" })
+    assert.deepEqual(resolveToolRoot(session, repo), { ok: true, root: repo })
+    assert.deepEqual(resolveToolRoot(session, path.join(repo, "sub")), { ok: true, root: repo })
+    assert.deepEqual(resolveToolRoot(session, "repo"), { ok: true, root: repo })
+    const missing = resolveToolRoot(session, "/tidak/ada/xyz-builder-test")
+    if (missing.ok) assert.fail("directory hilang harus ditolak")
+    else assert.match(missing.error, /tidak ditemukan/)
+    const notRepo = resolveToolRoot(session, tempRoot())
+    if (notRepo.ok) assert.fail("folder non-repo harus ditolak")
+    else assert.match(notRepo.error, /bukan di dalam repo git/)
+  })
+
+  test("deployer_tag dryRun dengan directory repo lain dari root sesi non-repo", async () => {
+    const sessionRoot = tempRoot()
+    const repo = path.join(sessionRoot, "repo")
+    fs.mkdirSync(repo, { recursive: true })
+    execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "pipe" })
+    const { call } = await loadPlugin(sessionRoot, { allowPublish: true })
+    const out = await call("deployer_tag", { tag: "v9.9.9", dryRun: true, directory: repo })
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.equal(out.dry_run, true)
+    assert.ok(out.commands.some((c: string) => c.includes("git tag -a v9.9.9")))
+    const rel = await call("deployer_tag", { tag: "v9.9.9", dryRun: true, directory: "repo" })
+    assert.equal(rel.ok, true, JSON.stringify(rel))
+    const bad = await call("deployer_tag", { tag: "v9.9.9", dryRun: true, directory: "/tidak/ada/xyz-builder-test" })
+    assert.equal(bad.ok, false)
+    assert.match(bad.error, /tidak ditemukan/)
+  })
+
+  test("github_release dryRun: artefak default dibaca dari directory target, bukan root sesi", async () => {
+    const sessionRoot = tempRoot()
+    const repo = path.join(sessionRoot, "repo")
+    fs.mkdirSync(path.join(repo, "release"), { recursive: true })
+    execFileSync("git", ["init", "-b", "main"], { cwd: repo, stdio: "pipe" })
+    fs.writeFileSync(path.join(repo, "release/dist-v0.3.0.zip"), "baru")
+    const { call } = await loadPlugin(sessionRoot, { allowPublish: true })
+    const out = await call("deployer_github_release", { tag: "v0.3.0", dryRun: true, directory: repo })
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.deepEqual(out.artifacts, ["release/dist-v0.3.0.zip"])
   })
 
   test("artifact default dryRun hanya zip yang cocok dengan tag, bukan semua release/*.zip", async () => {

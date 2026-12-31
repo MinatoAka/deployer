@@ -302,3 +302,26 @@ Hasil suite penuh v0.20.0: tests 68, suites 15, pass 68, fail 0
 
 Hasil suite penuh v0.20.1: tests 69, suites 15, pass 69, fail 0
 (duration_ms 64435.910444); typecheck bersih.
+
+## v0.20.2 — directory target: tool git/gh tidak lagi terikat root sesi
+
+- `deployer_tag`, `deployer_github_release`, `deployer_ci_status`,
+  `deployer_ci_wait`, `deployer_ci_failure_digest`,
+  `deployer_ci_race`, dan `deployer_release_notes_preview` kini
+  menerima `directory` opsional (absolut, atau relatif terhadap
+  root sesi; default: root sesi persis seperti sebelumnya).
+  Resolver (`resolveToolRoot`) mewajibkan folder itu ada dan di
+  dalam repo git — root efektifnya top-level repo — dan menolak
+  tanpa fallback diam-diam ke root sesi bila tidak valid.
+- Bug asal: dari sesi workspace multi-repo (`/root`, bukan repo
+  git), `deployer_tag` melapor "tag sudah ada" dari repo yang
+  salah, `github_release` gagal "not a git repository", dan
+  `ci_wait` gagal "gh run list exit 1" (tercatat di memory
+  global `deployer-tag-salah-root-multi-repo`).
+- Test baru (3): unit resolver (default/subdir→top-level/
+  relatif/tidak-valid), `deployer_tag` dryRun lintas-repo dari
+  root sesi non-repo, dan artefak default `github_release`
+  terbaca dari directory target.
+
+Hasil suite penuh v0.20.2: tests 72, suites 15, pass 72, fail 0
+(duration_ms 89348.884653); typecheck bersih.
