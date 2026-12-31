@@ -877,7 +877,19 @@ export async function dispatchRaceCI(
   const wanted = (opts.workflow ?? "").trim()
   let workflow: GhWorkflow | undefined
   if (wanted) {
-    workflow = workflows.find((w) => w.path === wanted || w.name === wanted)
+    // Cocokkan juga basename path dan case-insensitive: pemanggil
+    // wajar menulis "race.yml" sementara gh melaporkan path penuh
+    // ".github/workflows/race.yml" dan name "Race" — kegagalan cocok
+    // di sini dulu termasking bug non-JSON di lapisan output.
+    const wantedNorm = wanted.toLowerCase()
+    workflow = workflows.find(
+      (w) =>
+        w.path === wanted ||
+        w.name === wanted ||
+        w.path.toLowerCase() === wantedNorm ||
+        (w.path.split("/").pop() ?? "").toLowerCase() === wantedNorm ||
+        w.name.toLowerCase() === wantedNorm,
+    )
   } else {
     const raceCandidates = workflows.filter((w) => /race/i.test(`${w.name} ${w.path}`))
     raceCandidates.sort((a, b) => {

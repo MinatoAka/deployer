@@ -69,7 +69,7 @@ deployer/
 │   ├── log-prune.ts           Prune opencode.log in-place (ambang + ekor terbaru)
 │   ├── storage.ts             Doctor storage (tanpa ikut symlink/bind) + prune cache allowlist
 │   └── http.ts                Fetch dengan timeout bersama
-├── test/deployer.test.ts      72 test (pure logic + wiring + hook auto on/off + git/release fixture + fleet sync + ci race + rebuild package + orkestrasi rilis paralel + ciStatus/ciWait short-SHA/git-lock + database status/backup + log prune + storage/cache + receipts + doctor + asset digest + directory target multi-repo)
+├── test/deployer.test.ts      74 test (pure logic + wiring + hook auto on/off + git/release fixture + fleet sync + ci race + rebuild package + orkestrasi rilis paralel + ciStatus/ciWait short-SHA/git-lock + database status/backup + log prune + storage/cache + receipts + doctor + asset digest + directory target multi-repo)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

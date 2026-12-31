@@ -117,7 +117,13 @@ interface State {
 }
 
 function jsonResult(output: Record<string, unknown>, metadata?: Record<string, unknown>) {
-  return { output, content: JSON.stringify(output), metadata: metadata ? { deployer: metadata } : undefined }
+  // Output == content by construction: round-trip JSON membuang key
+  // undefined secara rekursif. Validator skema Code Mode menolak
+  // output yang memuat undefined eksplisit walau JSON.stringify
+  // membuangnya pada content (bug ci_race non-JSON, 31 Des 2026;
+  // preseden pola yang sama di builder v0.33.4).
+  const clean = JSON.parse(JSON.stringify(output)) as Record<string, unknown>
+  return { output: clean, content: JSON.stringify(clean), metadata: metadata ? { deployer: metadata } : undefined }
 }
 
 function str(v: unknown): string {

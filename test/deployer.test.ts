@@ -282,6 +282,21 @@ describe("wiring + gate publish", () => {
     assert.deepEqual(out.artifacts, ["release/dist-v0.3.0.zip"])
   })
 
+  test("ci_race: output jalur gagal tidak memuat undefined (non-JSON Code Mode)", async () => {
+    const { defs } = await loadPlugin(tempRoot())
+    const def = defs.get("deployer_ci_race")
+    assert.ok(def, "deployer_ci_race terdaftar")
+    const res = await def.execute({}, { signal: undefined })
+    assert.equal(res.output.ok, false, JSON.stringify(res.output))
+    const hasUndefined = (v: unknown): boolean => {
+      if (v === undefined) return true
+      if (Array.isArray(v)) return v.some(hasUndefined)
+      if (v && typeof v === "object") return Object.values(v).some(hasUndefined)
+      return false
+    }
+    assert.equal(hasUndefined(res.output), false, `output mentah memuat undefined: ${JSON.stringify(res.output)}`)
+  })
+
   test("artifact default dryRun hanya zip yang cocok dengan tag, bukan semua release/*.zip", async () => {
     const root = tempRoot()
     fs.mkdirSync(path.join(root, "release"), { recursive: true })
@@ -1167,6 +1182,23 @@ describe("ci_race: dispatch workflow race via gh palsu", () => {
       assert.deepEqual(out.errors, [])
     } finally {
       process.env.PATH = prevPath
+    }
+  })
+
+  test("workflow by basename/nama case-insensitive: 'race.yml' dan 'Race' ketemu", async () => {
+    for (const wanted of ["race.yml", "Race"]) {
+      const root = repoFixture()
+      const binDir = fakeGh(root, "race")
+      const prevPath = process.env.PATH
+      process.env.PATH = `${binDir}:${prevPath ?? ""}`
+      try {
+        const { call } = await loadPlugin(root)
+        const out = await call("deployer_ci_race", { workflow: wanted })
+        assert.equal(out.ok, true, `${wanted}: ${JSON.stringify(out)}`)
+        assert.equal(out.workflow, ".github/workflows/race.yml")
+      } finally {
+        process.env.PATH = prevPath
+      }
     }
   })
 

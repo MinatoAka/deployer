@@ -17,11 +17,11 @@ npm run typecheck # tsc --noEmit
 Hasil:
 
 ```text
-ℹ tests 55
+ℹ tests 74
 ℹ suites 15
-ℹ pass 55
+ℹ pass 74
 ℹ fail 0
-ℹ duration_ms 90325.988143
+ℹ duration_ms 52308.501595
 ```
 
 (Angka commit pertama adalah 42 test/6 suite; jejak per versi di
@@ -325,3 +325,22 @@ Hasil suite penuh v0.20.1: tests 69, suites 15, pass 69, fail 0
 
 Hasil suite penuh v0.20.2: tests 72, suites 15, pass 72, fail 0
 (duration_ms 89348.884653); typecheck bersih.
+
+## v0.20.3 — ci_race: output non-JSON + matching workflow basename
+
+- `jsonResult` kini round-trip JSON (`JSON.parse(JSON.stringify(...))`)
+  sehingga output Code Mode tidak pernah memuat `undefined` eksplisit.
+  Sebelumnya jalur gagal `deployer_ci_race` melempar
+  "non-JSON value for its output schema" dan menutupi error asli
+  (bug tercatat `deployer-ci-race-nonjson-no-workflow`, 31 Des 2026).
+- Pencocokan workflow di `dispatchRaceCI` kini juga basename +
+  case-insensitive: input `"race.yml"` cocok dengan path gh
+  `.github/workflows/race.yml`, input `"Race"` cocok dengan name
+  workflow. Sebelumnya hanya `path === wanted || name === wanted`
+  persis.
+- Test baru (2): output jalur gagal `ci_race` bebas `undefined`
+  pada objek mentah, dan workflow ditemukan via basename/nama
+  case-insensitive lewat gh palsu.
+
+Hasil suite penuh v0.20.3: tests 74, suites 15, pass 74, fail 0
+(duration_ms 52308.501595); typecheck bersih.
